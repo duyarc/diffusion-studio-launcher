@@ -548,9 +548,22 @@
       <div id="saved-loras-area" class="empty">Chưa lưu LoRA nào. Dùng ô Import phía trên để thêm.</div>
     </section>
 
+    <!-- Live Remote Pods on RunPod Account -->
+    <section class="card">
+      <h2 class="card-title">
+        <span>Pod đang tồn tại trên tài khoản RunPod (Live)</span>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <span id="remote-pods-count" class="badge">0</span>
+          <button id="btn-cleanup-stopped" class="btn-danger btn-sm" onclick="cleanupStoppedPods()">Dọn tất cả Pod đã dừng</button>
+          <button class="btn-sm" onclick="loadRemotePods()">Làm mới</button>
+        </div>
+      </h2>
+      <div id="remote-pods-area" class="empty">Chưa tải danh sách Pod từ RunPod.</div>
+    </section>
+
     <!-- Session History -->
     <section class="card">
-      <h2 class="card-title"><span>Lịch sử phiên RunPod</span><button class="btn-sm" onclick="loadSessions()">Làm mới</button></h2>
+      <h2 class="card-title"><span>Lịch sử phiên RunPod</span><button class="btn-sm" onclick="loadAllPods()">Làm mới</button></h2>
       <div id="sessions-area" class="empty">Chưa có phiên nào.</div>
     </section>
   </main>
@@ -566,6 +579,7 @@
       loras: [],
       selectedLoraIds: new Set(),
       sessions: [],
+      remotePods: [],
       activePodId: null,
       pollTimer: null,
       lastResolved: null,
@@ -776,6 +790,77 @@
       } catch (e) { showToast(e.message, true); }
     }
 
+    async function loadRemotePods() {
+      const area = $("remote-pods-area");
+      try {
+        const res = await api("/api/pods/remote");
+        if (res.error) {
+          area.className = "empty";
+          area.innerHTML = esc(res.error);
+          $("remote-pods-count").textContent = "—";
+          return;
+        }
+        state.remotePods = res.pods || [];
+        $("remote-pods-count").textContent = state.remotePods.length;
+        renderRemotePodsTable();
+      } catch (e) {
+        area.className = "empty";
+        area.innerHTML = "Lỗi tải danh sách Pod từ RunPod: " + esc(e.message);
+      }
+    }
+
+    function renderRemotePodsTable() {
+      const area = $("remote-pods-area");
+      if (!state.remotePods.length) {
+        area.className = "empty";
+        area.innerHTML = "Tài khoản RunPod hiện không có Pod nào (tốn $0.00/hr).";
+        return;
+      }
+      area.className = "";
+      area.innerHTML = `
+        <table>
+          <thead><tr><th>Pod ID</th><th>Tên</th><th>Trạng thái</th><th>GPU</th><th>Chi phí/giờ</th><th></th></tr></thead>
+          <tbody>
+            ${state.remotePods.map((p) => {
+              const stClass = p.status === "RUNNING" ? "border-color:rgba(46,204,113,0.45);color:#b7f2cf;" : "border-color:rgba(245,166,35,0.45);color:#ffdca1;";
+              return `
+                <tr>
+                  <td class="mono">${esc(p.pod_id)}</td>
+                  <td>${esc(p.name)}</td>
+                  <td><span class="badge" style="${stClass}">${esc(p.status)}</span></td>
+                  <td>${esc(String(p.gpu_id || "").replace("NVIDIA GeForce ", ""))} (${esc(p.cloud)})</td>
+                  <td class="mono">$${Number(p.cost_per_hr || 0).toFixed(2)}/h</td>
+                  <td style="text-align:right;">
+                    <button class="btn-danger btn-sm" onclick="terminatePodById('${esc(p.pod_id)}')">Terminate ($0)</button>
+                  </td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>`;
+    }
+
+    async function cleanupStoppedPods() {
+      $("btn-cleanup-stopped").disabled = true;
+      try {
+        const res = await api("/api/pods/cleanup-stopped", { method: "POST" });
+        if (res.count > 0) {
+          showToast(`Đã xóa ${res.count} Pod đã dừng: ${res.terminated.join(", ")}`);
+        } else {
+          showToast("Không có Pod EXITED/STOPPED nào cần dọn.");
+        }
+        await loadAllPods();
+      } catch (e) {
+        showToast(e.message, true);
+      } finally {
+        $("btn-cleanup-stopped").disabled = false;
+      }
+    }
+
+    async function loadAllPods() {
+      await loadRemotePods();
+      await loadSessions();
+    }
+
     async function loadSessions() {
       state.sessions = await api("/api/pods");
       const active = state.sessions.find((s) => !["terminated", "stopped", "error"].includes(s.status));
@@ -805,7 +890,7 @@
           <thead><tr><th>Pod ID</th><th>Preset</th><th>GPU</th><th>Trạng thái</th><th>Chi phí</th><th></th></tr></thead>
           <tbody>
             ${state.sessions.map((s) => {
-              const alive = !["terminated", "stopped", "error"].includes(s.status);
+              const alive = s.status !== "terminated";
               return `
                 <tr>
                   <td class="mono">${esc(s.pod_id)}</td>
@@ -841,7 +926,7 @@
         const sess = await api("/api/pods/launch", { method: "POST", body: JSON.stringify(body) });
         state.activePodId = sess.pod_id;
         showToast(`Đã tạo Pod ${sess.pod_id}. Đang theo dõi quá trình khởi động...`);
-        await loadSessions();
+        await loadAllPods();
         await pollActivePod();
         startPolling();
       } catch (e) {
@@ -982,7 +1067,7 @@
           renderStageStepper("");
           $("stage-badge").textContent = "Đã terminate";
         }
-        await loadSessions();
+        await loadAllPods();
       } catch (e) { showToast(e.message, true); }
     }
 
@@ -1144,7 +1229,7 @@
       try {
         await loadHealth();
         await loadGpus();
-        await Promise.all([loadPresets(), loadLoras(), loadSessions()]);
+        await Promise.all([loadPresets(), loadLoras(), loadAllPods()]);
       } catch (e) {
         showToast("Lỗi khởi tạo: " + e.message, true);
       }

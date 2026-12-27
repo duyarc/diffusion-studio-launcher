@@ -150,3 +150,79 @@ def test_launch_status_and_idle_watchdog(tmp_path: Path) -> None:
 
     after = get_pod_live_status(settings, "pod-xyz", runpod_client=rp_client)
     assert after["stage"] == "terminated"
+
+
+def test_remote_pods_reconcile_untracked_and_cleanup(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    init_db(settings.db_path)
+
+    from backend.db import create_pod_session, get_pod_session, utc_now_iso
+    from backend.services.pod_orchestrator import (
+        cleanup_stopped_pods,
+        list_remote_runpod_pods,
+        terminate_pod_session,
+    )
+
+    now = utc_now_iso()
+    # Local pod that already disappeared remotely -> should reconcile to terminated
+    create_pod_session(
+        settings.db_path,
+        {
+            "pod_id": "gone-pod",
+            "name": "stale",
+            "gpu_id": "NVIDIA GeForce RTX 4090",
+            "cloud": "COMMUNITY",
+            "hourly_rate_usd": 0.34,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS",
+            "agent_token": "tok",
+            "comfy_url": "https://gone-pod-8188.proxy.runpod.net",
+            "agent_url": "https://gone-pod-8189.proxy.runpod.net",
+            "status": "stopped",
+            "disk_gb": 45,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 5,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+
+    deleted_ids: list[str] = []
+
+    def rp_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/v2/pods":
+            return httpx.Response(
+                200,
+                json={
+                    "pods": [
+                        {"id": "orphan-exited", "name": "old-1", "status": "EXITED", "cloud": "COMMUNITY", "cost": 0.0, "disk": 45, "gpu": {"id": "NVIDIA GeForce RTX 4090"}},
+                        {"id": "live-running", "name": "active-1", "status": "RUNNING", "cloud": "COMMUNITY", "cost": 0.34, "disk": 45, "gpu": {"id": "NVIDIA GeForce RTX 4090"}},
+                    ]
+                },
+            )
+        if request.method == "DELETE":
+            pid = request.url.path.split("/")[-1]
+            if pid == "missing-404":
+                return httpx.Response(404, json={"detail": "pod not found"})
+            deleted_ids.append(pid)
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+    rp_client = RunPodClient(api_key="rp_secret_key", transport=httpx.MockTransport(rp_handler))
+
+    # Listing remote pods reconciles gone-pod to terminated
+    remote = list_remote_runpod_pods(settings, runpod_client=rp_client)
+    assert [p["pod_id"] for p in remote] == ["orphan-exited", "live-running"]
+    assert get_pod_session(settings.db_path, "gone-pod")["status"] == "terminated"
+
+    # Cleanup terminates only EXITED/STOPPED pods
+    cleaned = cleanup_stopped_pods(settings, runpod_client=rp_client)
+    assert cleaned["terminated"] == ["orphan-exited"]
+    assert cleaned["count"] == 1
+    assert deleted_ids == ["orphan-exited"]
+
+    # Terminating an untracked or already-deleted (404) pod succeeds cleanly
+    res_404 = terminate_pod_session(settings, "missing-404", runpod_client=rp_client)
+    assert res_404["ok"] is True
+    assert res_404["status"] == "terminated"
+

@@ -16,9 +16,11 @@ from backend.models import (
 )
 from backend.services.pod_orchestrator import (
     _strip_secret_session,
+    cleanup_stopped_pods,
     get_pod_live_status,
     hot_load_lora,
     launch_pod_session,
+    list_remote_runpod_pods,
     terminate_pod_session,
 )
 from backend.services.runpod_client import GPU_HOURLY_RATES, RunPodError
@@ -29,6 +31,25 @@ router = APIRouter(prefix="/api/pods", tags=["pods"])
 @router.get("/gpus")
 def api_list_gpus() -> dict[str, Any]:
     return {"gpus": GPU_HOURLY_RATES}
+
+
+@router.get("/remote")
+def api_list_remote_pods(settings: Settings = Depends(get_settings)) -> dict[str, Any]:
+    if not settings.runpod_api_key.strip():
+        return {"pods": [], "error": "RUNPOD_API_KEY is not configured"}
+    try:
+        pods = list_remote_runpod_pods(settings)
+        return {"pods": pods, "error": None}
+    except RunPodError as exc:
+        raise HTTPException(status_code=exc.status_code if exc.status_code < 500 else 502, detail=exc.message) from exc
+
+
+@router.post("/cleanup-stopped")
+def api_cleanup_stopped_pods(settings: Settings = Depends(get_settings)) -> dict[str, Any]:
+    try:
+        return cleanup_stopped_pods(settings)
+    except RunPodError as exc:
+        raise HTTPException(status_code=exc.status_code if exc.status_code < 500 else 502, detail=exc.message) from exc
 
 
 @router.get("", response_model=list[PodSessionOut])
@@ -85,15 +106,12 @@ def api_sync_lora(
         raise HTTPException(status_code=502, detail=f"Hot-load failed: {exc}") from exc
 
 
-@router.delete("/{pod_id}", response_model=PodSessionOut)
+@router.delete("/{pod_id}")
 def api_terminate_pod(
     pod_id: str,
     settings: Settings = Depends(get_settings),
-) -> PodSessionOut:
+) -> dict[str, Any]:
     try:
-        updated = terminate_pod_session(settings, pod_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return terminate_pod_session(settings, pod_id)
     except RunPodError as exc:
         raise HTTPException(status_code=exc.status_code if exc.status_code < 500 else 502, detail=exc.message) from exc
-    return PodSessionOut(**updated)

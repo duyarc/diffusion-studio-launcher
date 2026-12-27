@@ -25,7 +25,7 @@ from backend.db import (
 )
 from backend.models import HotLoadLoraRequest, PodLaunchRequest
 from backend.services.civitai_lookup import resolve_civitai_model
-from backend.services.runpod_client import RunPodClient, build_proxy_urls, estimate_hourly_rate
+from backend.services.runpod_client import RunPodClient, RunPodError, build_proxy_urls, estimate_hourly_rate
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
@@ -467,31 +467,114 @@ def hot_load_lora(
     return {"ok": True, "job": result, "item": sync_item, "saved_lora_id": saved_lora["id"] if saved_lora else None}
 
 
+def list_remote_runpod_pods(
+    settings: Settings,
+    *,
+    runpod_client: RunPodClient | None = None,
+) -> list[dict[str, Any]]:
+    """List every pod currently existing on the RunPod account and reconcile local DB."""
+    client = runpod_client or RunPodClient(settings.runpod_api_key, settings.runpod_api_base)
+    raw = client.list_pods()
+    raw_pods = raw.get("pods") if isinstance(raw, dict) else raw
+    if not isinstance(raw_pods, list):
+        raw_pods = []
+
+    normalized: list[dict[str, Any]] = []
+    remote_ids: set[str] = set()
+    for p in raw_pods:
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "").strip()
+        if not pid:
+            continue
+        remote_ids.add(pid)
+        gpu_obj = p.get("gpu") if isinstance(p.get("gpu"), dict) else {}
+        comfy_url, _ = build_proxy_urls(pid)
+        normalized.append(
+            {
+                "pod_id": pid,
+                "name": str(p.get("name") or pid),
+                "status": str(p.get("status") or p.get("desiredStatus") or "UNKNOWN").upper(),
+                "gpu_id": str(gpu_obj.get("id") or p.get("gpuId") or "—"),
+                "cloud": str(p.get("cloud") or "—").upper(),
+                "disk_gb": int(p.get("disk") or 0),
+                "cost_per_hr": float(p.get("cost") or 0.0),
+                "image": str(p.get("image") or ""),
+                "created_at": str(p.get("createdAt") or ""),
+                "comfy_url": comfy_url,
+            }
+        )
+
+    # Reconcile local DB: mark any non-terminated local pod absent on RunPod as terminated
+    now_iso = utc_now_iso()
+    for local in list_pod_sessions(settings.db_path, limit=200):
+        if local.get("status") != "terminated" and local["pod_id"] not in remote_ids:
+            update_pod_session(
+                settings.db_path,
+                local["pod_id"],
+                status="terminated",
+                terminated_at=local.get("terminated_at") or now_iso,
+            )
+
+    return normalized
+
+
 def terminate_pod_session(
     settings: Settings,
     pod_id: str,
     *,
     runpod_client: RunPodClient | None = None,
 ) -> dict[str, Any]:
+    """Terminate any pod (tracked or untracked) on RunPod; tolerate 404 if already deleted."""
     session = get_pod_session(settings.db_path, pod_id)
-    if not session:
-        raise KeyError(f"Pod session not found: {pod_id}")
 
     client = runpod_client or RunPodClient(settings.runpod_api_key, settings.runpod_api_base)
     if settings.runpod_api_key or runpod_client is not None:
-        client.terminate_pod(pod_id)
+        try:
+            client.terminate_pod(pod_id)
+        except RunPodError as exc:
+            if exc.status_code != 404:
+                raise
 
     now_dt = datetime.now(timezone.utc)
-    cost = _compute_cost_usd(session, now_dt=now_dt)
-    update_pod_session(
-        settings.db_path,
-        pod_id,
-        status="terminated",
-        terminated_at=now_dt.isoformat(),
-        estimated_cost_usd=cost,
-    )
-    updated = get_pod_session(settings.db_path, pod_id) or session
-    return _strip_secret_session(updated)
+    if session:
+        cost = _compute_cost_usd(session, now_dt=now_dt)
+        update_pod_session(
+            settings.db_path,
+            pod_id,
+            status="terminated",
+            terminated_at=now_dt.isoformat(),
+            estimated_cost_usd=cost,
+        )
+        updated = get_pod_session(settings.db_path, pod_id) or session
+        return {
+            "ok": True,
+            "pod_id": pod_id,
+            "status": "terminated",
+            "session": _strip_secret_session(updated),
+        }
+
+    return {
+        "ok": True,
+        "pod_id": pod_id,
+        "status": "terminated",
+        "session": None,
+    }
+
+
+def cleanup_stopped_pods(
+    settings: Settings,
+    *,
+    runpod_client: RunPodClient | None = None,
+) -> dict[str, Any]:
+    """Terminate every pod on the RunPod account currently in EXITED or STOPPED state."""
+    remote_pods = list_remote_runpod_pods(settings, runpod_client=runpod_client)
+    terminated: list[str] = []
+    for p in remote_pods:
+        if p["status"] in ("EXITED", "STOPPED"):
+            terminate_pod_session(settings, p["pod_id"], runpod_client=runpod_client)
+            terminated.append(p["pod_id"])
+    return {"ok": True, "terminated": terminated, "count": len(terminated)}
 
 
 class IdleWatchdog:
