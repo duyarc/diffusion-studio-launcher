@@ -29,6 +29,7 @@ class PresetCreateRequest(BaseModel):
     recommended_gpu: str = "NVIDIA GeForce RTX 4090"
     estimated_vram_gb: int = Field(default=24, ge=4, le=192)
     files: list[ModelFileSpec] = Field(min_length=1)
+    auto_attach_shared_deps: bool = False
 
 
 class PresetOut(BaseModel):

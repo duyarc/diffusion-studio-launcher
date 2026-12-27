@@ -6,6 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from backend.config import Settings, get_settings
 from backend.db import (
+    SHARED_ARCH_DEPS,
+    attach_shared_arch_deps,
     create_lora,
     delete_lora,
     delete_preset,
@@ -26,6 +28,11 @@ from backend.services.civitai_lookup import resolve_civitai_model
 router = APIRouter(prefix="/api", tags=["catalog"])
 
 
+@router.get("/presets/shared-deps")
+def api_shared_deps() -> dict[str, list[dict]]:
+    return SHARED_ARCH_DEPS
+
+
 @router.get("/presets", response_model=list[PresetOut])
 def api_list_presets(settings: Settings = Depends(get_settings)) -> list[PresetOut]:
     return [PresetOut(**p) for p in list_presets(settings.db_path)]
@@ -36,7 +43,10 @@ def api_create_preset(
     payload: PresetCreateRequest,
     settings: Settings = Depends(get_settings),
 ) -> PresetOut:
-    saved = upsert_preset(settings.db_path, payload.model_dump())
+    data = payload.model_dump()
+    if data.pop("auto_attach_shared_deps", False):
+        data["files"] = attach_shared_arch_deps(data["base_model"], data["files"])
+    saved = upsert_preset(settings.db_path, data)
     return PresetOut(**saved)
 
 

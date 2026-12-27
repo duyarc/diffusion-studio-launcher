@@ -675,13 +675,25 @@
               <span class="badge">${esc(p.base_model)}</span>
             </div>
             <div class="preset-desc">${esc(p.description || "")}</div>
-            <div class="badges">
-              <span class="badge">${p.files.length} files</span>
-              <span class="badge">~${p.estimated_vram_gb} GB VRAM</span>
-              ${p.is_builtin ? "" : `<span class="badge">Custom</span>`}
+            <div class="badges" style="justify-content:space-between;align-items:center;">
+              <div style="display:flex;flex-wrap:wrap;gap:5px;">
+                <span class="badge">${p.files.length} files</span>
+                <span class="badge">~${p.estimated_vram_gb} GB VRAM</span>
+                ${p.is_builtin ? "" : `<span class="badge">Custom</span>`}
+              </div>
+              ${p.is_builtin ? "" : `<button class="btn-danger btn-sm" style="padding:2px 7px;font-size:11px;" onclick="event.stopPropagation();removePreset('${esc(p.id)}')">Xóa</button>`}
             </div>
           </div>`;
       }).join("");
+    }
+
+    async function removePreset(id) {
+      try {
+        await api(`/api/presets/${encodeURIComponent(id)}`, { method: "DELETE" });
+        if (state.selectedPresetId === id) state.selectedPresetId = null;
+        await loadPresets();
+        showToast("Đã xóa Preset custom.");
+      } catch (e) { showToast(e.message, true); }
     }
 
     function selectPreset(id) {
@@ -1035,21 +1047,21 @@
     function renderResolveResult(data) {
       const box = $("resolve-result");
       box.style.display = "block";
-      const rows = (data.versions || []).slice(0, 8).map((v, vi) => {
-        const f0 = (v.files || [])[0];
-        if (!f0) return "";
-        return `
+      const rows = (data.versions || []).slice(0, 8).flatMap((v, vi) => {
+        const files = v.files || [];
+        if (!files.length) return [];
+        return files.map((f, fi) => `
           <tr>
             <td><strong>${esc(v.name)}</strong></td>
             <td><span class="badge">${esc(v.base_model)}</span></td>
-            <td class="mono">${esc(f0.filename)}</td>
-            <td>${fmtBytes(f0.size_bytes)}</td>
-            <td class="mono">${esc((f0.sha256 || "").slice(0, 12))}</td>
+            <td class="mono">${esc(f.filename)}</td>
+            <td>${fmtBytes(f.size_bytes)}</td>
+            <td class="mono">${esc((f.sha256 || "").slice(0, 12))}</td>
             <td style="text-align:right;white-space:nowrap;">
-              <button class="btn-primary btn-sm" onclick="saveResolvedAsLora(${vi})">Lưu LoRA</button>
-              <button class="btn-sm" onclick="saveResolvedAsPreset(${vi})">Lưu Preset</button>
+              <button class="btn-primary btn-sm" onclick="saveResolvedAsLora(${vi}, ${fi})">Lưu LoRA</button>
+              <button class="btn-sm" onclick="saveResolvedAsPreset(${vi}, ${fi})">Lưu Preset</button>
             </td>
-          </tr>`;
+          </tr>`);
       }).join("");
 
       box.innerHTML = `
@@ -1057,7 +1069,7 @@
           ${data.preview_url ? `<img class="resolve-thumb" src="${esc(data.preview_url)}" alt="" />` : ""}
           <div>
             <div style="font-weight:700;font-size:15px;">${esc(data.name)}</div>
-            <div class="hint">ID: ${data.model_id} · Loại: ${esc(data.type)} · Tác giả: ${esc(data.creator || "—")}</div>
+            <div class="hint">ID: ${data.model_id} · Loại: ${esc(data.type)} · Tác giả: ${esc(data.creator || "—")} (hiện đầy đủ từng file .safetensors để chọn int8/bf16; tự ghép Text Encoder + VAE khi lưu Preset)</div>
           </div>
         </div>
         <table>
@@ -1066,10 +1078,10 @@
         </table>`;
     }
 
-    async function saveResolvedAsLora(verIdx) {
+    async function saveResolvedAsLora(verIdx, fileIdx = 0) {
       const data = state.lastResolved;
       const v = data?.versions?.[verIdx];
-      const f0 = v?.files?.[0];
+      const f0 = v?.files?.[fileIdx];
       if (!v || !f0) return;
       try {
         await api("/api/loras", {
@@ -1092,22 +1104,23 @@
       } catch (e) { showToast(e.message, true); }
     }
 
-    async function saveResolvedAsPreset(verIdx) {
+    async function saveResolvedAsPreset(verIdx, fileIdx = 0) {
       const data = state.lastResolved;
       const v = data?.versions?.[verIdx];
-      const f0 = v?.files?.[0];
+      const f0 = v?.files?.[fileIdx];
       if (!v || !f0) return;
-      const slug = `civitai-${data.model_id}-${v.version_id}`;
+      const slug = `civitai-${data.model_id}-${v.version_id}` + (fileIdx > 0 ? `-f${fileIdx}` : "");
       try {
-        await api("/api/presets", {
+        const saved = await api("/api/presets", {
           method: "POST",
           body: JSON.stringify({
             id: slug,
             name: `${data.name} (${v.name})`,
             base_model: v.base_model,
-            description: `Imported from Civitai model #${data.model_id}. Add shared text_encoder/vae files if required by architecture.`,
+            description: `Imported from Civitai #${data.model_id} · ${f0.filename}`,
             recommended_gpu: "NVIDIA GeForce RTX 4090",
             estimated_vram_gb: 20,
+            auto_attach_shared_deps: true,
             files: [{
               source: "civitai",
               target_folder: data.type === "LORA" ? "loras" : "diffusion_models",
@@ -1118,8 +1131,9 @@
             }],
           }),
         });
+        state.selectedPresetId = saved.id;
         await loadPresets();
-        showToast(`Đã lưu Preset ${slug}!`);
+        showToast(`Đã lưu Preset ${saved.name} (${saved.files.length} files, đã tự ghép Text Encoder & VAE nếu có)!`);
       } catch (e) { showToast(e.message, true); }
     }
 

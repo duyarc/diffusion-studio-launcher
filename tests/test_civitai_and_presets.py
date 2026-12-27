@@ -7,8 +7,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from backend.db import create_lora, get_preset, init_db, list_loras, list_presets
-from backend.services.civitai_lookup import parse_civitai_model_id, resolve_civitai_model
+from backend.db import attach_shared_arch_deps, create_lora, get_preset, init_db, list_loras, list_presets
+from backend.services.civitai_lookup import parse_civitai_model_id, parse_civitai_url, resolve_civitai_model
 from backend.services.pod_orchestrator import build_bootstrap_manifest
 
 
@@ -16,6 +16,8 @@ def test_parse_civitai_model_id() -> None:
     assert parse_civitai_model_id("https://civitai.red/models/2458426/anima") == 2458426
     assert parse_civitai_model_id("https://civitai.com/models/1864281") == 1864281
     assert parse_civitai_model_id("  1330309 ") == 1330309
+    assert parse_civitai_url("https://civitai.red/models/2458426/anima?modelVersionId=3499121") == (2458426, 3499121)
+    assert parse_civitai_url("1330309") == (1330309, None)
     with pytest.raises(ValueError):
         parse_civitai_model_id("https://example.com/not-civitai")
 
@@ -122,3 +124,42 @@ def test_db_seeds_and_manifest_prefers_hf_private(tmp_path: Path) -> None:
     assert lora_items[1]["civitai_version_id"] == 222
     assert lora_items[1]["mirror_to_hf_private"] is True
     assert lora_items[1]["mirror_path_in_repo"] == "loras/fresh_style.safetensors"
+
+
+def test_resolve_prefers_query_version_and_attaches_shared_deps() -> None:
+    sample = {
+        "id": 888001,
+        "name": "Demo Modular Checkpoint",
+        "type": "Checkpoint",
+        "modelVersions": [
+            {"id": 100, "name": "v1.0", "baseModel": "MOSS Image", "images": [], "files": []},
+            {
+                "id": 200,
+                "name": "v2.0",
+                "baseModel": "MOSS Image",
+                "images": [{"url": "https://image.civitai.com/v2.jpg", "nsfwLevel": 1}],
+                "files": [
+                    {"name": "demo_bf16.safetensors", "sizeKB": 10000, "hashes": {"SHA256": "111"}},
+                    {"name": "demo_int8.safetensors", "sizeKB": 5000, "hashes": {"SHA256": "222"}},
+                ],
+            },
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=sample)
+
+    res = resolve_civitai_model(
+        "https://civitai.red/models/888001/demo?modelVersionId=200",
+        transport=httpx.MockTransport(handler),
+    )
+    assert res["versions"][0]["version_id"] == 200
+    assert len(res["versions"][0]["files"]) == 2
+    assert res["preview_url"] == "https://image.civitai.com/v2.jpg"
+
+    merged = attach_shared_arch_deps(
+        "MOSS Image",
+        [{"source": "civitai", "target_folder": "diffusion_models", "filename": "demo_int8.safetensors"}],
+    )
+    folders = [f["target_folder"] for f in merged]
+    assert folders == ["diffusion_models", "text_encoders", "vae"]

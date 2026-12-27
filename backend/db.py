@@ -153,6 +153,116 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
 ]
 
 
+SHARED_ARCH_DEPS: dict[str, list[dict[str, Any]]] = {
+    "moss image": [
+        {
+            "source": "hf_public",
+            "target_folder": "text_encoders",
+            "filename": "qwen3.5_9b_w4a8_gptq.safetensors",
+            "repo_id": "Comfy-Org/MOSS-Image",
+            "repo_filename": "split_files/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
+            "size_label": "~5.5 GB",
+        },
+        {
+            "source": "hf_public",
+            "target_folder": "vae",
+            "filename": "flux2-vae.safetensors",
+            "repo_id": "Comfy-Org/MOSS-Image",
+            "repo_filename": "split_files/vae/flux2-vae.safetensors",
+            "size_label": "~0.3 GB",
+        },
+    ],
+    "zimageturbo": [
+        {
+            "source": "hf_public",
+            "target_folder": "text_encoders",
+            "filename": "qwen_3_4b.safetensors",
+            "repo_id": "Comfy-Org/z_image_turbo",
+            "repo_filename": "split_files/text_encoders/qwen_3_4b.safetensors",
+            "size_label": "~7.5 GB",
+        },
+        {
+            "source": "hf_public",
+            "target_folder": "vae",
+            "filename": "ae.safetensors",
+            "repo_id": "Comfy-Org/z_image_turbo",
+            "repo_filename": "split_files/vae/ae.safetensors",
+            "size_label": "~0.3 GB",
+        },
+    ],
+    "qwen": [
+        {
+            "source": "hf_public",
+            "target_folder": "text_encoders",
+            "filename": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+            "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+            "repo_filename": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+            "size_label": "~8.8 GB",
+        },
+        {
+            "source": "hf_public",
+            "target_folder": "vae",
+            "filename": "qwen_image_vae.safetensors",
+            "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+            "repo_filename": "split_files/vae/qwen_image_vae.safetensors",
+            "size_label": "~0.25 GB",
+        },
+    ],
+    "qwen 2.1": [
+        {
+            "source": "hf_public",
+            "target_folder": "text_encoders",
+            "filename": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+            "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+            "repo_filename": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+            "size_label": "~8.8 GB",
+        },
+        {
+            "source": "hf_public",
+            "target_folder": "vae",
+            "filename": "qwen_image_vae.safetensors",
+            "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+            "repo_filename": "split_files/vae/qwen_image_vae.safetensors",
+            "size_label": "~0.25 GB",
+        },
+    ],
+    "flux.2 klein 9b": [
+        {
+            "source": "hf_public",
+            "target_folder": "text_encoders",
+            "filename": "qwen_3_8b_fp8mixed.safetensors",
+            "repo_id": "Comfy-Org/flux2-klein",
+            "repo_filename": "split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors",
+            "size_label": "~8.2 GB",
+        },
+        {
+            "source": "hf_public",
+            "target_folder": "vae",
+            "filename": "flux2-vae.safetensors",
+            "repo_id": "Comfy-Org/MOSS-Image",
+            "repo_filename": "split_files/vae/flux2-vae.safetensors",
+            "size_label": "~0.3 GB",
+        },
+    ],
+}
+
+
+def attach_shared_arch_deps(base_model: str, files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Append official HF public text_encoder + vae files if missing for a modular checkpoint preset."""
+    key = str(base_model or "").strip().lower()
+    deps = SHARED_ARCH_DEPS.get(key)
+    if not deps:
+        return list(files)
+    existing_folders = {str(f.get("target_folder") or "") for f in files}
+    if "diffusion_models" not in existing_folders and "checkpoints" not in existing_folders:
+        return list(files)
+    merged = list(files)
+    for dep in deps:
+        if dep["target_folder"] not in existing_folders:
+            merged.append(dict(dep))
+    return merged
+
+
 def _connect(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))

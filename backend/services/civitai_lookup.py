@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import urllib.parse
 from typing import Any
 
 import httpx
@@ -11,15 +12,26 @@ _MODEL_URL_RE = re.compile(r"civitai\.(?:com|red)/models/(\d+)", re.IGNORECASE)
 _DIGITS_RE = re.compile(r"^\s*(\d+)\s*$")
 
 
-def parse_civitai_model_id(url_or_id: str) -> int:
+def parse_civitai_url(url_or_id: str) -> tuple[int, int | None]:
+    """Extract (model_id, optional modelVersionId) from a Civitai URL or raw ID."""
     raw = str(url_or_id or "").strip()
     m_url = _MODEL_URL_RE.search(raw)
     if m_url:
-        return int(m_url.group(1))
+        model_id = int(m_url.group(1))
+        parsed = urllib.parse.urlsplit(raw)
+        qs = urllib.parse.parse_qs(parsed.query)
+        ver_raw = (qs.get("modelVersionId") or qs.get("modelversionid") or [None])[0]
+        ver_id = int(ver_raw) if ver_raw and str(ver_raw).isdigit() else None
+        return model_id, ver_id
     m_num = _DIGITS_RE.match(raw)
     if m_num:
-        return int(m_num.group(1))
+        return int(m_num.group(1)), None
     raise ValueError(f"Could not parse a Civitai model ID from: {url_or_id!r}")
+
+
+def parse_civitai_model_id(url_or_id: str) -> int:
+    model_id, _ = parse_civitai_url(url_or_id)
+    return model_id
 
 
 def _pick_preview_url(images: list[dict[str, Any]]) -> str | None:
@@ -44,7 +56,7 @@ def resolve_civitai_model(
     api_key: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
-    model_id = parse_civitai_model_id(url_or_id)
+    model_id, preferred_version_id = parse_civitai_url(url_or_id)
     headers = {"User-Agent": "DiffusionStudioLauncher/0.1"}
     if api_key and api_key.strip():
         headers["Authorization"] = f"Bearer {api_key.strip()}"
@@ -94,6 +106,11 @@ def resolve_civitai_model(
                 "files": files_out,
             }
         )
+
+    if preferred_version_id is not None:
+        versions.sort(key=lambda v: 0 if v["version_id"] == preferred_version_id else 1)
+        if versions and versions[0]["version_id"] == preferred_version_id and versions[0].get("preview_url"):
+            first_preview = versions[0]["preview_url"]
 
     return {
         "model_id": int(data.get("id") or model_id),
