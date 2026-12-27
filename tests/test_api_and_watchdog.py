@@ -226,3 +226,97 @@ def test_remote_pods_reconcile_untracked_and_cleanup(tmp_path: Path) -> None:
     assert res_404["ok"] is True
     assert res_404["status"] == "terminated"
 
+
+def test_auto_fallback_success_and_no_gpu_error(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    init_db(settings.db_path)
+
+    from backend.models import PodLaunchRequest
+    from backend.services.pod_orchestrator import NoGpuAvailableError, launch_pod_session
+
+    gql_data = {
+        "data": {
+            "gpuTypes": [
+                {
+                    "id": "NVIDIA GeForce RTX 4090",
+                    "displayName": "RTX 4090",
+                    "memoryInGb": 24,
+                    "commStock": {"uninterruptablePrice": 0.34, "stockStatus": "Low"},
+                    "secStock": {"uninterruptablePrice": 0.89, "stockStatus": "Low"},
+                },
+                {
+                    "id": "NVIDIA A40",
+                    "displayName": "A40",
+                    "memoryInGb": 48,
+                    "commStock": {"uninterruptablePrice": None, "stockStatus": None},
+                    "secStock": {"uninterruptablePrice": 0.59, "stockStatus": "High"},
+                },
+                {
+                    "id": "NVIDIA H200",
+                    "displayName": "H200",
+                    "memoryInGb": 141,
+                    "commStock": {"uninterruptablePrice": None, "stockStatus": None},
+                    "secStock": {"uninterruptablePrice": 3.59, "stockStatus": "High"},
+                },
+            ]
+        }
+    }
+    gql_transport = httpx.MockTransport(lambda req: httpx.Response(200, json=gql_data))
+
+    # Case 1: RTX 4090 COMMUNITY out of stock -> auto-fallback picks A40 SECURE ($0.59 <= $0.75)
+    attempts: list[tuple[str, str]] = []
+
+    def rp_ok_on_a40(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        attempts.append((body["gpu"]["id"], body["cloud"]))
+        if body["gpu"]["id"] == "NVIDIA A40":
+            return httpx.Response(200, json={"id": "fb-pod-1", "status": "RUNNING"})
+        return httpx.Response(
+            400,
+            json={"detail": "There are no longer any instances available with the requested specifications."},
+        )
+
+    sess = launch_pod_session(
+        settings,
+        PodLaunchRequest(
+            preset_id="moss-image-sft-int8",
+            gpu_id="NVIDIA GeForce RTX 4090",
+            cloud="COMMUNITY",
+            auto_fallback=True,
+            max_fallback_price_usd=0.75,
+        ),
+        runpod_client=RunPodClient(api_key="rp_secret", transport=httpx.MockTransport(rp_ok_on_a40)),
+        graphql_transport=gql_transport,
+    )
+    assert attempts == [("NVIDIA GeForce RTX 4090", "COMMUNITY"), ("NVIDIA A40", "SECURE")]
+    assert sess["pod_id"] == "fb-pod-1"
+    assert sess["gpu_id"] == "NVIDIA A40"
+    assert sess["cloud"] == "SECURE"
+    assert sess["fallback_used"] is True
+    assert "A40" in (sess["fallback_message"] or "")
+
+    # Case 2: All within-budget candidates fail -> raises NoGpuAvailableError listing ALL available GPUs (incl. H200)
+    def rp_always_full(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={"detail": "There are no longer any instances available with the requested specifications."},
+        )
+
+    import pytest
+    with pytest.raises(NoGpuAvailableError) as exc_info:
+        launch_pod_session(
+            settings,
+            PodLaunchRequest(
+                preset_id="moss-image-sft-int8",
+                gpu_id="NVIDIA GeForce RTX 4090",
+                cloud="COMMUNITY",
+                auto_fallback=True,
+                max_fallback_price_usd=0.75,
+            ),
+            runpod_client=RunPodClient(api_key="rp_secret", transport=httpx.MockTransport(rp_always_full)),
+            graphql_transport=gql_transport,
+        )
+    err = exc_info.value
+    assert len(err.tried) == 2
+    assert any(g["gpu_id"] == "NVIDIA H200" for g in err.available_gpus)
+

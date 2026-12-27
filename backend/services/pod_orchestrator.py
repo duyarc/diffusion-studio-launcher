@@ -25,7 +25,30 @@ from backend.db import (
 )
 from backend.models import HotLoadLoraRequest, PodLaunchRequest
 from backend.services.civitai_lookup import resolve_civitai_model
-from backend.services.runpod_client import RunPodClient, RunPodError, build_proxy_urls, estimate_hourly_rate
+from backend.services.runpod_client import (
+    RunPodClient,
+    RunPodError,
+    build_proxy_urls,
+    estimate_hourly_rate,
+    fetch_available_gpus,
+    is_gpu_unavailable_error,
+)
+
+
+class NoGpuAvailableError(RuntimeError):
+    """Raised when primary and auto-fallback GPUs are unavailable."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        tried: list[dict[str, Any]],
+        available_gpus: list[dict[str, Any]],
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.tried = tried
+        self.available_gpus = available_gpus
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
@@ -128,6 +151,7 @@ def launch_pod_session(
     request: PodLaunchRequest,
     *,
     runpod_client: RunPodClient | None = None,
+    graphql_transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
     preset = get_preset(settings.db_path, request.preset_id)
     if not preset:
@@ -139,8 +163,8 @@ def launch_pod_session(
         if found:
             loras.append(found)
 
-    gpu_id = (request.gpu_id or settings.runpod_default_gpu).strip()
-    cloud = (request.cloud or settings.runpod_default_cloud).upper()
+    primary_gpu = (request.gpu_id or settings.runpod_default_gpu).strip()
+    primary_cloud = (request.cloud or settings.runpod_default_cloud).upper()
     disk_gb = int(request.disk_gb or settings.runpod_default_disk_gb)
     auto_stop_min = int(request.auto_stop_minutes or settings.runpod_auto_stop_minutes)
     idle_min = (
@@ -176,15 +200,91 @@ def launch_pod_session(
         env["HF_PRIVATE_REPO"] = settings.hf_private_repo
 
     client = runpod_client or RunPodClient(settings.runpod_api_key, settings.runpod_api_base)
-    created = client.create_pod(
-        name=pod_name,
-        image=image,
-        gpu_id=gpu_id,
-        cloud=cloud,
-        disk_gb=disk_gb,
-        stop_at=stop_at,
-        env=env,
-    )
+    tried: list[dict[str, Any]] = []
+    created: dict[str, Any] | None = None
+    chosen_gpu = primary_gpu
+    chosen_cloud = primary_cloud
+    chosen_rate = estimate_hourly_rate(primary_gpu, primary_cloud)
+    fallback_used = False
+    fallback_message: str | None = None
+
+    try:
+        created = client.create_pod(
+            name=pod_name,
+            image=image,
+            gpu_id=primary_gpu,
+            cloud=primary_cloud,
+            disk_gb=disk_gb,
+            stop_at=stop_at,
+            env=env,
+        )
+    except RunPodError as primary_exc:
+        if not is_gpu_unavailable_error(primary_exc):
+            raise
+        tried.append(
+            {
+                "gpu_id": primary_gpu,
+                "cloud": primary_cloud,
+                "price_per_hr": chosen_rate,
+                "error": primary_exc.message,
+            }
+        )
+        min_vram = max(24, int(preset.get("estimated_vram_gb") or 24))
+        available = fetch_available_gpus(
+            min_vram_gb=min_vram,
+            nvidia_only=True,
+            refresh=True,
+            transport=graphql_transport,
+        )
+        if request.auto_fallback:
+            candidates = [
+                g
+                for g in available
+                if (g["gpu_id"], g["cloud"]) != (primary_gpu, primary_cloud)
+                and not g.get("is_mig")
+                and g["stock_status"] != "Unknown"
+                and float(g["price_per_hr"]) <= float(request.max_fallback_price_usd)
+            ][:4]
+            for cand in candidates:
+                try:
+                    created = client.create_pod(
+                        name=pod_name,
+                        image=image,
+                        gpu_id=cand["gpu_id"],
+                        cloud=cand["cloud"],
+                        disk_gb=disk_gb,
+                        stop_at=stop_at,
+                        env=env,
+                    )
+                    chosen_gpu = cand["gpu_id"]
+                    chosen_cloud = cand["cloud"]
+                    chosen_rate = float(cand["price_per_hr"])
+                    fallback_used = True
+                    fallback_message = (
+                        f"{primary_gpu} ({primary_cloud}) đang hết máy — "
+                        f"đã tự chuyển sang {chosen_gpu} ({chosen_cloud}) · ${chosen_rate:.2f}/h."
+                    )
+                    break
+                except RunPodError as fb_exc:
+                    if not is_gpu_unavailable_error(fb_exc):
+                        raise
+                    tried.append(
+                        {
+                            "gpu_id": cand["gpu_id"],
+                            "cloud": cand["cloud"],
+                            "price_per_hr": float(cand["price_per_hr"]),
+                            "error": fb_exc.message,
+                        }
+                    )
+
+        if created is None:
+            msg = (
+                f"Không tạo được {primary_gpu} ({primary_cloud})"
+                + (" và các GPU auto-fallback trong ngưỡng giá." if request.auto_fallback else ".")
+                + " Hãy chọn một GPU đang còn trống bên dưới."
+            )
+            raise NoGpuAvailableError(msg, tried=tried, available_gpus=available)
+
     pod_id = str(created.get("id") or "")
     if not pod_id:
         raise RuntimeError(f"RunPod did not return a pod id: {created}")
@@ -196,9 +296,9 @@ def launch_pod_session(
         {
             "pod_id": pod_id,
             "name": pod_name,
-            "gpu_id": gpu_id,
-            "cloud": cloud,
-            "hourly_rate_usd": estimate_hourly_rate(gpu_id, cloud),
+            "gpu_id": chosen_gpu,
+            "cloud": chosen_cloud,
+            "hourly_rate_usd": chosen_rate,
             "preset_id": preset["id"],
             "preset_name": preset["name"],
             "agent_token": agent_token,
@@ -215,7 +315,12 @@ def launch_pod_session(
             "last_activity_at": now_iso,
         },
     )
-    return _strip_secret_session(session)
+    out = _strip_secret_session(session)
+    out["fallback_used"] = fallback_used
+    out["requested_gpu_id"] = primary_gpu
+    out["requested_cloud"] = primary_cloud
+    out["fallback_message"] = fallback_message
+    return out
 
 
 def get_pod_live_status(

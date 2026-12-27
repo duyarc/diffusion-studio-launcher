@@ -381,6 +381,28 @@
       padding: 18px 8px;
     }
 
+    .fallback-banner {
+      display: none;
+      margin-bottom: 14px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid rgba(245, 166, 35, 0.55);
+      background: rgba(245, 166, 35, 0.12);
+      color: #ffe3b0;
+      font-size: 13px;
+    }
+    .avail-panel {
+      display: none;
+      margin-bottom: 14px;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 92, 108, 0.45);
+      background: #121722;
+    }
+    .avail-panel.info {
+      border-color: rgba(79, 140, 255, 0.45);
+    }
+
     .hotload-row {
       display: flex;
       gap: 8px;
@@ -419,7 +441,10 @@
         <div class="form-grid">
           <div>
             <label class="field-label" for="gpu-select">GPU</label>
-            <select id="gpu-select"></select>
+            <div style="display:flex;gap:6px;">
+              <select id="gpu-select"></select>
+              <button class="btn-sm" type="button" style="white-space:nowrap;" onclick="showAvailableGpus(true)">GPU trống</button>
+            </div>
           </div>
           <div>
             <label class="field-label" for="cloud-select">Cloud Tier</label>
@@ -427,6 +452,17 @@
               <option value="COMMUNITY">COMMUNITY (Rẻ nhất)</option>
               <option value="SECURE">SECURE (Ổn định hơn)</option>
             </select>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <label class="checkbox-row" style="margin:0;">
+            <input id="auto-fallback" type="checkbox" checked />
+            <span>Auto-fallback khi hết GPU</span>
+          </label>
+          <div>
+            <label class="field-label" for="max-fb-price">Giá trần fallback ($/h)</label>
+            <input id="max-fb-price" type="number" step="0.05" min="0.1" max="10" value="0.75" />
           </div>
         </div>
 
@@ -471,6 +507,20 @@
           <span>2. Trạng thái Pod &amp; Kết nối Krita</span>
           <span id="stage-badge" class="badge">Chưa có Pod đang chạy</span>
         </h2>
+
+        <div id="fallback-banner" class="fallback-banner"></div>
+
+        <div id="available-gpus-panel" class="avail-panel">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+            <strong id="avail-title" style="font-size:13px;">GPU đang còn trống trên RunPod</strong>
+            <div style="display:flex;gap:6px;">
+              <button class="btn-sm" onclick="showAvailableGpus(true)">Làm mới</button>
+              <button class="btn-sm" onclick="$('available-gpus-panel').style.display='none'">Đóng</button>
+            </div>
+          </div>
+          <div id="avail-tried" class="hint" style="margin-bottom:8px;"></div>
+          <div id="avail-table"></div>
+        </div>
 
         <div class="stages">
           <div id="st-provisioning" class="stage-step">1. Khởi tạo GPU</div>
@@ -625,7 +675,12 @@
       const text = await resp.text();
       let data = null;
       try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text }; }
-      if (!resp.ok) throw new Error((data && data.detail) || `HTTP ${resp.status}`);
+      if (!resp.ok) {
+        const err = new Error((data && data.detail) || `HTTP ${resp.status}`);
+        err.status = resp.status;
+        err.data = data;
+        throw err;
+      }
       return data;
     }
 
@@ -907,30 +962,121 @@
         </table>`;
     }
 
-    async function launchPod() {
+    function renderAvailableGpusPanel(gpus, { title = "GPU đang còn trống trên RunPod", tried = [], isError = false } = {}) {
+      const panel = $("available-gpus-panel");
+      panel.style.display = "block";
+      panel.className = "avail-panel" + (isError ? "" : " info");
+      $("avail-title").textContent = title;
+      const triedEl = $("avail-tried");
+      if (tried && tried.length) {
+        triedEl.innerHTML = "Đã thử thất bại: " + tried.map((t) =>
+          `<span class="badge">${esc(t.gpu_id.replace("NVIDIA GeForce ", "").replace("NVIDIA ", ""))} · ${esc(t.cloud)}</span>`
+        ).join(" ");
+      } else {
+        triedEl.innerHTML = "Giá và tình trạng slot lấy trực tiếp từ RunPod.";
+      }
+      const tbl = $("avail-table");
+      if (!gpus || !gpus.length) {
+        tbl.innerHTML = `<div class="empty" style="padding:8px;">Hiện không tìm thấy GPU phù hợp đang báo còn trống.</div>`;
+        return;
+      }
+      const maxPrice = Number($("max-fb-price").value || 0.75);
+      tbl.innerHTML = `
+        <table>
+          <thead><tr><th>GPU</th><th>VRAM</th><th>Cloud</th><th>Stock</th><th>Giá/giờ</th><th></th></tr></thead>
+          <tbody>
+            ${gpus.map((g) => {
+              const over = Number(g.price_per_hr) > maxPrice;
+              const shortName = String(g.gpu_id || "").replace("NVIDIA GeForce ", "").replace("NVIDIA ", "");
+              return `
+                <tr>
+                  <td><strong>${esc(shortName)}</strong>${g.is_mig ? ` <span class="badge">MIG</span>` : ""}</td>
+                  <td>${g.memory_gb} GB</td>
+                  <td><span class="badge">${esc(g.cloud)}</span></td>
+                  <td><span class="badge" style="border-color:rgba(46,204,113,0.45);color:#b7f2cf;">${esc(g.stock_status)}</span></td>
+                  <td class="mono" style="${over ? 'color:#ffdca1;' : ''}">$${Number(g.price_per_hr).toFixed(2)}/h</td>
+                  <td style="text-align:right;">
+                    <button class="btn-primary btn-sm" onclick="launchSpecificGpu('${esc(g.gpu_id)}', '${esc(g.cloud)}')">Chọn &amp; Launch</button>
+                  </td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>`;
+    }
+
+    async function showAvailableGpus(refresh = false) {
+      const preset = state.presets.find((p) => p.id === state.selectedPresetId);
+      const minVram = Math.max(24, Number(preset?.estimated_vram_gb || 24));
+      try {
+        const res = await api(`/api/pods/available-gpus?min_vram_gb=${minVram}&refresh=${refresh ? "true" : "false"}`);
+        renderAvailableGpusPanel(res.gpus || [], {
+          title: `GPU còn trống (≥ ${minVram} GB VRAM)`,
+          tried: [],
+          isError: false,
+        });
+      } catch (e) {
+        showToast("Không lấy được danh sách GPU trống: " + e.message, true);
+      }
+    }
+
+    async function launchSpecificGpu(gpuId, cloud) {
+      if (!state.gpus[gpuId]) {
+        const sel = $("gpu-select");
+        const opt = document.createElement("option");
+        opt.value = gpuId;
+        opt.textContent = gpuId;
+        sel.appendChild(opt);
+      }
+      $("gpu-select").value = gpuId;
+      $("cloud-select").value = cloud;
+      updateLaunchButtonLabel();
+      await launchPod({ overrideGpu: gpuId, overrideCloud: cloud, disableFallback: true });
+    }
+
+    async function launchPod(opts = {}) {
       if (!state.selectedPresetId) return showToast("Hãy chọn 1 Preset trước.", true);
       $("btn-launch").disabled = true;
+      $("fallback-banner").style.display = "none";
       try {
         const body = {
           preset_id: state.selectedPresetId,
           lora_ids: Array.from(state.selectedLoraIds),
-          gpu_id: $("gpu-select").value,
-          cloud: $("cloud-select").value,
+          gpu_id: opts.overrideGpu || $("gpu-select").value,
+          cloud: opts.overrideCloud || $("cloud-select").value,
           disk_gb: Number($("disk-gb").value || 45),
           auto_stop_minutes: Number($("auto-stop").value || 30),
           idle_terminate_minutes: Number($("idle-term").value || 0),
           mirror_to_hf_private: $("mirror-hf").checked,
           image_override: $("image-override").value.trim() || null,
           name: $("pod-name").value.trim() || null,
+          auto_fallback: opts.disableFallback ? false : $("auto-fallback").checked,
+          max_fallback_price_usd: Number($("max-fb-price").value || 0.75),
         };
         const sess = await api("/api/pods/launch", { method: "POST", body: JSON.stringify(body) });
         state.activePodId = sess.pod_id;
-        showToast(`Đã tạo Pod ${sess.pod_id}. Đang theo dõi quá trình khởi động...`);
+        $("available-gpus-panel").style.display = "none";
+        if (sess.fallback_used && sess.fallback_message) {
+          const fb = $("fallback-banner");
+          fb.style.display = "block";
+          fb.innerHTML = `<strong>⚡ Auto-fallback thành công:</strong> ${esc(sess.fallback_message)}`;
+          showToast("Auto-fallback thành công! " + sess.fallback_message);
+        } else {
+          showToast(`Đã tạo Pod ${sess.pod_id} (${sess.gpu_id} · ${sess.cloud}). Đang khởi động...`);
+        }
         await loadAllPods();
         await pollActivePod();
         startPolling();
       } catch (e) {
-        showToast(e.message, true);
+        if (e.data && e.data.code === "NO_GPU_AVAILABLE") {
+          renderAvailableGpusPanel(e.data.available_gpus || [], {
+            title: "Auto-fallback thất bại — Chọn GPU còn trống bên dưới",
+            tried: e.data.tried || [],
+            isError: true,
+          });
+          showToast(e.message, true);
+        } else {
+          showToast(e.message, true);
+        }
       } finally {
         $("btn-launch").disabled = false;
       }

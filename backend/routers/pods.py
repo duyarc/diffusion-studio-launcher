@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 
 from backend.config import Settings, get_settings
 from backend.db import list_pod_sessions
@@ -15,6 +16,7 @@ from backend.models import (
     PodSessionOut,
 )
 from backend.services.pod_orchestrator import (
+    NoGpuAvailableError,
     _strip_secret_session,
     cleanup_stopped_pods,
     get_pod_live_status,
@@ -23,7 +25,7 @@ from backend.services.pod_orchestrator import (
     list_remote_runpod_pods,
     terminate_pod_session,
 )
-from backend.services.runpod_client import GPU_HOURLY_RATES, RunPodError
+from backend.services.runpod_client import GPU_HOURLY_RATES, RunPodError, fetch_available_gpus
 
 router = APIRouter(prefix="/api/pods", tags=["pods"])
 
@@ -31,6 +33,14 @@ router = APIRouter(prefix="/api/pods", tags=["pods"])
 @router.get("/gpus")
 def api_list_gpus() -> dict[str, Any]:
     return {"gpus": GPU_HOURLY_RATES}
+
+
+@router.get("/available-gpus")
+def api_available_gpus(
+    min_vram_gb: int = Query(default=24, ge=8, le=192),
+    refresh: bool = Query(default=False),
+) -> dict[str, Any]:
+    return {"gpus": fetch_available_gpus(min_vram_gb=min_vram_gb, nvidia_only=True, refresh=refresh)}
 
 
 @router.get("/remote")
@@ -66,11 +76,21 @@ def api_list_pods(
 def api_launch_pod(
     payload: PodLaunchRequest,
     settings: Settings = Depends(get_settings),
-) -> PodSessionOut:
+) -> PodSessionOut | JSONResponse:
     try:
         sess = launch_pod_session(settings, payload)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except NoGpuAvailableError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": exc.message,
+                "code": "NO_GPU_AVAILABLE",
+                "tried": exc.tried,
+                "available_gpus": exc.available_gpus,
+            },
+        )
     except RunPodError as exc:
         raise HTTPException(status_code=exc.status_code if exc.status_code < 500 else 502, detail=exc.message) from exc
     except Exception as exc:

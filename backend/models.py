@@ -119,6 +119,8 @@ class PodLaunchRequest(BaseModel):
     mirror_to_hf_private: bool = False
     image_override: str | None = None
     name: str | None = None
+    auto_fallback: bool = True
+    max_fallback_price_usd: float = Field(default=0.75, ge=0.1, le=10.0)
 
 
 class PodSessionOut(BaseModel):
@@ -140,6 +142,10 @@ class PodSessionOut(BaseModel):
     terminated_at: str | None = None
     estimated_cost_usd: float
     last_activity_at: str
+    fallback_used: bool = False
+    requested_gpu_id: str | None = None
+    requested_cloud: str | None = None
+    fallback_message: str | None = None
 
 
 class PodLiveStatusResponse(BaseModel):

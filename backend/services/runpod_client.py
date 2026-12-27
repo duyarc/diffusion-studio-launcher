@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import httpx
@@ -13,6 +14,39 @@ GPU_HOURLY_RATES: dict[str, dict[str, float]] = {
     "NVIDIA A100 80GB PCIe": {"COMMUNITY": 1.19, "SECURE": 1.64},
     "NVIDIA L4": {"COMMUNITY": 0.32, "SECURE": 0.44},
 }
+
+_AVAILABILITY_CACHE: dict[str, Any] = {"ts": 0.0, "items": []}
+_AVAILABILITY_TTL_S = 30.0
+_UNAVAILABLE_PHRASES = (
+    "no longer any instances available",
+    "no instances available",
+    "out of stock",
+    "not available",
+    "insufficient",
+    "no supply",
+)
+
+_GRAPHQL_GPU_STOCK_QUERY = """
+query GpuTypes {
+  gpuTypes {
+    id
+    displayName
+    memoryInGb
+    secureCloud
+    communityCloud
+    communityPrice
+    securePrice
+    commStock: lowestPrice(input: {gpuCount: 1, secureCloud: false}) {
+      uninterruptablePrice
+      stockStatus
+    }
+    secStock: lowestPrice(input: {gpuCount: 1, secureCloud: true}) {
+      uninterruptablePrice
+      stockStatus
+    }
+  }
+}
+"""
 
 
 def estimate_hourly_rate(gpu_id: str, cloud: str) -> float:
@@ -36,6 +70,116 @@ class RunPodError(RuntimeError):
         super().__init__(f"RunPod API error ({status_code}): {message}")
         self.status_code = status_code
         self.message = message
+
+
+def is_gpu_unavailable_error(exc: RunPodError) -> bool:
+    if exc.status_code not in (400, 404, 503):
+        return False
+    low = (exc.message or "").lower()
+    return any(p in low for p in _UNAVAILABLE_PHRASES)
+
+
+def _static_gpu_fallback(min_vram_gb: int) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    vram_map = {
+        "NVIDIA GeForce RTX 4090": 24,
+        "NVIDIA RTX A6000": 48,
+        "NVIDIA L40S": 48,
+        "NVIDIA A100 80GB PCIe": 80,
+        "NVIDIA L4": 24,
+    }
+    for gpu_id, rates in GPU_HOURLY_RATES.items():
+        vram = vram_map.get(gpu_id, 24)
+        if vram < min_vram_gb:
+            continue
+        for cloud, price in rates.items():
+            items.append(
+                {
+                    "gpu_id": gpu_id,
+                    "display_name": gpu_id,
+                    "memory_gb": vram,
+                    "cloud": cloud,
+                    "price_per_hr": float(price),
+                    "stock_status": "Unknown",
+                    "is_mig": False,
+                }
+            )
+    items.sort(key=lambda x: x["price_per_hr"])
+    return items
+
+
+def fetch_available_gpus(
+    *,
+    min_vram_gb: int = 24,
+    nvidia_only: bool = True,
+    refresh: bool = False,
+    transport: httpx.BaseTransport | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch live per-cloud GPU stock via RunPod's public GraphQL endpoint (no extra key scope needed)."""
+    now = time.monotonic()
+    raw_items: list[dict[str, Any]]
+    if not refresh and transport is None and _AVAILABILITY_CACHE["items"] and (now - _AVAILABILITY_CACHE["ts"]) < _AVAILABILITY_TTL_S:
+        raw_items = list(_AVAILABILITY_CACHE["items"])
+    else:
+        raw_items = []
+        try:
+            with httpx.Client(timeout=8.0, transport=transport) as client:
+                resp = client.post(
+                    "https://api.runpod.io/graphql",
+                    json={"query": _GRAPHQL_GPU_STOCK_QUERY},
+                )
+            if resp.status_code == 200:
+                gpu_types = ((resp.json().get("data") or {}).get("gpuTypes")) or []
+                for g in gpu_types:
+                    if not isinstance(g, dict):
+                        continue
+                    gid = str(g.get("id") or "").strip()
+                    if not gid:
+                        continue
+                    mem = int(g.get("memoryInGb") or 0)
+                    disp = str(g.get("displayName") or gid)
+                    is_mig = "mig " in gid.lower() or "mig " in disp.lower()
+                    for cloud_key, stock_key, price_key in (
+                        ("COMMUNITY", "commStock", "communityPrice"),
+                        ("SECURE", "secStock", "securePrice"),
+                    ):
+                        stock_obj = g.get(stock_key) or {}
+                        stock_status = stock_obj.get("stockStatus")
+                        if not stock_status:
+                            continue
+                        price = stock_obj.get("uninterruptablePrice")
+                        if price is None:
+                            price = g.get(price_key)
+                        if price is None or float(price) <= 0:
+                            continue
+                        raw_items.append(
+                            {
+                                "gpu_id": gid,
+                                "display_name": disp,
+                                "memory_gb": mem,
+                                "cloud": cloud_key,
+                                "price_per_hr": round(float(price), 3),
+                                "stock_status": str(stock_status),
+                                "is_mig": is_mig,
+                            }
+                        )
+                if transport is None and raw_items:
+                    _AVAILABILITY_CACHE["ts"] = now
+                    _AVAILABILITY_CACHE["items"] = list(raw_items)
+        except Exception:
+            raw_items = []
+
+    if not raw_items:
+        return _static_gpu_fallback(min_vram_gb)
+
+    filtered = [
+        it
+        for it in raw_items
+        if it["memory_gb"] >= min_vram_gb
+        and (not nvidia_only or "nvidia" in it["gpu_id"].lower())
+    ]
+    filtered.sort(key=lambda x: (x["price_per_hr"], x["gpu_id"], x["cloud"]))
+    return filtered
 
 
 class RunPodClient:

@@ -12,6 +12,8 @@ from backend.services.runpod_client import (
     RunPodError,
     build_proxy_urls,
     estimate_hourly_rate,
+    fetch_available_gpus,
+    is_gpu_unavailable_error,
 )
 
 
@@ -93,3 +95,57 @@ def test_proxy_urls_and_rates() -> None:
     assert agent == "https://abc999-8189.proxy.runpod.net"
     assert estimate_hourly_rate("NVIDIA GeForce RTX 4090", "COMMUNITY") == 0.34
     assert estimate_hourly_rate("NVIDIA GeForce RTX 4090", "SECURE") == 0.89
+
+
+def test_fetch_available_gpus_and_unavailable_detection() -> None:
+    assert is_gpu_unavailable_error(
+        RunPodError(400, "There are no longer any instances available with the requested specifications.")
+    )
+    assert not is_gpu_unavailable_error(RunPodError(401, "Unauthorized"))
+
+    gql_payload = {
+        "data": {
+            "gpuTypes": [
+                {
+                    "id": "NVIDIA A40",
+                    "displayName": "A40",
+                    "memoryInGb": 48,
+                    "communityPrice": 0.35,
+                    "securePrice": 0.59,
+                    "commStock": {"uninterruptablePrice": None, "stockStatus": None},
+                    "secStock": {"uninterruptablePrice": 0.59, "stockStatus": "Low"},
+                },
+                {
+                    "id": "NVIDIA RTX A5000",
+                    "displayName": "RTX A5000",
+                    "memoryInGb": 24,
+                    "communityPrice": 0.16,
+                    "securePrice": 0.27,
+                    "commStock": {"uninterruptablePrice": None, "stockStatus": None},
+                    "secStock": {"uninterruptablePrice": 0.27, "stockStatus": "High"},
+                },
+                {
+                    "id": "NVIDIA RTX 6000 MIG 1g.24gb",
+                    "displayName": "MIG 24gb",
+                    "memoryInGb": 24,
+                    "communityPrice": None,
+                    "securePrice": 0.69,
+                    "commStock": {"uninterruptablePrice": None, "stockStatus": None},
+                    "secStock": {"uninterruptablePrice": 0.69, "stockStatus": "Low"},
+                },
+            ]
+        }
+    }
+    res = fetch_available_gpus(
+        min_vram_gb=24,
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json=gql_payload)),
+    )
+    assert [g["gpu_id"] for g in res] == [
+        "NVIDIA RTX A5000",
+        "NVIDIA A40",
+        "NVIDIA RTX 6000 MIG 1g.24gb",
+    ]
+    assert res[0]["price_per_hr"] == 0.27
+    assert res[0]["cloud"] == "SECURE"
+    assert res[0]["is_mig"] is False
+    assert res[2]["is_mig"] is True
