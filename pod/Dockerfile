@@ -1,4 +1,4 @@
-FROM runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04
+FROM pytorch/pytorch:2.7.1-cuda12.6-cudnn9-runtime
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
@@ -20,7 +20,8 @@ RUN pip install --no-cache-dir \
 
 # Clone ComfyUI latest
 RUN git clone --depth 1 https://github.com/comfyanonymous/ComfyUI.git /opt/ComfyUI \
-    && pip install --no-cache-dir -r /opt/ComfyUI/requirements.txt
+    && pip install --no-cache-dir -r /opt/ComfyUI/requirements.txt \
+    && rm -rf /opt/ComfyUI/.git
 
 # Clone Krita AI Diffusion required custom nodes + GGUF support
 WORKDIR /opt/ComfyUI/custom_nodes
@@ -31,7 +32,8 @@ RUN git clone --depth 1 https://github.com/Acly/comfyui-inpaint-nodes.git \
     && git clone --depth 1 https://github.com/city96/ComfyUI-GGUF.git \
     && for req in */requirements.txt; do \
          if [ -f "$req" ]; then pip install --no-cache-dir -r "$req" || true; fi; \
-       done
+       done \
+    && rm -rf */.git
 
 # Install hot-reload route node
 COPY comfy_refresh_node /opt/ComfyUI/custom_nodes/diffusion_studio_refresh
