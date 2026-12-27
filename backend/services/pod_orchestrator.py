@@ -1,0 +1,562 @@
+"""Pod lifecycle orchestrator, bootstrap manifest builder, and idle auto-terminator."""
+
+from __future__ import annotations
+
+import base64
+import json
+import secrets
+import threading
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import httpx
+
+from backend.config import Settings
+from backend.db import (
+    create_lora,
+    create_pod_session,
+    get_lora,
+    get_pod_session,
+    get_preset,
+    list_pod_sessions,
+    update_lora_mirror_path,
+    update_pod_session,
+    utc_now_iso,
+)
+from backend.models import HotLoadLoraRequest, PodLaunchRequest
+from backend.services.civitai_lookup import resolve_civitai_model
+from backend.services.runpod_client import RunPodClient, build_proxy_urls, estimate_hourly_rate
+
+
+def _parse_iso(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def _compute_cost_usd(session: dict[str, Any], now_dt: datetime | None = None) -> float:
+    start_dt = _parse_iso(session.get("created_at"))
+    if not start_dt:
+        return float(session.get("estimated_cost_usd") or 0.0)
+    end_dt = _parse_iso(session.get("terminated_at")) or now_dt or datetime.now(timezone.utc)
+    seconds = max(0.0, (end_dt - start_dt).total_seconds())
+    hourly = float(session.get("hourly_rate_usd") or 0.0)
+    return round((seconds / 3600.0) * hourly, 4)
+
+
+def _strip_secret_session(session: dict[str, Any]) -> dict[str, Any]:
+    out = dict(session)
+    out.pop("agent_token", None)
+    return out
+
+
+def build_bootstrap_manifest(
+    preset: dict[str, Any],
+    loras: list[dict[str, Any]],
+    *,
+    hf_private_repo: str = "",
+    mirror_to_hf_private: bool = False,
+) -> dict[str, Any]:
+    """Build parallel sync manifest; prefer HF Private mirror when already cached."""
+    items: list[dict[str, Any]] = []
+    private_repo = hf_private_repo.strip()
+
+    for f in preset.get("files") or []:
+        item = dict(f)
+        item.pop("size_label", None)
+        if item.get("mirrored_hf_path") and private_repo:
+            item["source"] = "hf_private"
+            item["repo_id"] = private_repo
+            item["repo_filename"] = item["mirrored_hf_path"]
+            item["mirror_to_hf_private"] = False
+        elif mirror_to_hf_private and private_repo and item.get("source") in ("civitai", "direct_url"):
+            item["mirror_to_hf_private"] = True
+            item["mirror_path_in_repo"] = item.get("mirror_path_in_repo") or f"{item['target_folder']}/{item['filename']}"
+        items.append(item)
+
+    for lora in loras:
+        mirrored = (lora.get("mirrored_hf_path") or "").strip()
+        if mirrored and private_repo:
+            items.append(
+                {
+                    "source": "hf_private",
+                    "target_folder": "loras",
+                    "filename": lora["filename"],
+                    "repo_id": private_repo,
+                    "repo_filename": mirrored,
+                    "expected_sha256": lora.get("sha256"),
+                    "mirror_to_hf_private": False,
+                }
+            )
+        elif lora.get("source") in ("hf_public", "hf_private") and lora.get("hf_repo_id") and lora.get("hf_filename"):
+            items.append(
+                {
+                    "source": lora["source"],
+                    "target_folder": "loras",
+                    "filename": lora["filename"],
+                    "repo_id": lora["hf_repo_id"],
+                    "repo_filename": lora["hf_filename"],
+                    "expected_sha256": lora.get("sha256"),
+                    "mirror_to_hf_private": bool(mirror_to_hf_private and private_repo and lora["source"] != "hf_private"),
+                    "mirror_path_in_repo": f"loras/{lora['filename']}",
+                }
+            )
+        elif lora.get("civitai_version_id"):
+            items.append(
+                {
+                    "source": "civitai",
+                    "target_folder": "loras",
+                    "filename": lora["filename"],
+                    "civitai_version_id": int(lora["civitai_version_id"]),
+                    "expected_sha256": lora.get("sha256"),
+                    "mirror_to_hf_private": bool(mirror_to_hf_private and private_repo),
+                    "mirror_path_in_repo": f"loras/{lora['filename']}",
+                }
+            )
+
+    return {"items": items, "refresh_comfy": True}
+
+
+def launch_pod_session(
+    settings: Settings,
+    request: PodLaunchRequest,
+    *,
+    runpod_client: RunPodClient | None = None,
+) -> dict[str, Any]:
+    preset = get_preset(settings.db_path, request.preset_id)
+    if not preset:
+        raise KeyError(f"Preset not found: {request.preset_id}")
+
+    loras: list[dict[str, Any]] = []
+    for lid in request.lora_ids:
+        found = get_lora(settings.db_path, lid)
+        if found:
+            loras.append(found)
+
+    gpu_id = (request.gpu_id or settings.runpod_default_gpu).strip()
+    cloud = (request.cloud or settings.runpod_default_cloud).upper()
+    disk_gb = int(request.disk_gb or settings.runpod_default_disk_gb)
+    auto_stop_min = int(request.auto_stop_minutes or settings.runpod_auto_stop_minutes)
+    idle_min = (
+        settings.idle_terminate_minutes
+        if request.idle_terminate_minutes is None
+        else int(request.idle_terminate_minutes)
+    )
+    image = (request.image_override or settings.runpod_default_image).strip()
+    pod_name = (request.name or f"studio-{preset['id']}").strip()[:64]
+
+    agent_token = secrets.token_urlsafe(24)
+    manifest = build_bootstrap_manifest(
+        preset,
+        loras,
+        hf_private_repo=settings.hf_private_repo,
+        mirror_to_hf_private=request.mirror_to_hf_private,
+    )
+    manifest_b64 = base64.b64encode(json.dumps(manifest).encode("utf-8")).decode("ascii")
+
+    now_dt = datetime.now(timezone.utc)
+    stop_at = (now_dt + timedelta(minutes=auto_stop_min)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    env: dict[str, str] = {
+        "POD_AGENT_TOKEN": agent_token,
+        "BOOTSTRAP_MANIFEST_B64": manifest_b64,
+        "HF_XET_HIGH_PERFORMANCE": "1",
+    }
+    if settings.civitai_api_key:
+        env["CIVITAI_API_KEY"] = settings.civitai_api_key
+    if settings.hf_token:
+        env["HF_TOKEN"] = settings.hf_token
+    if settings.hf_private_repo:
+        env["HF_PRIVATE_REPO"] = settings.hf_private_repo
+
+    client = runpod_client or RunPodClient(settings.runpod_api_key, settings.runpod_api_base)
+    created = client.create_pod(
+        name=pod_name,
+        image=image,
+        gpu_id=gpu_id,
+        cloud=cloud,
+        disk_gb=disk_gb,
+        stop_at=stop_at,
+        env=env,
+    )
+    pod_id = str(created.get("id") or "")
+    if not pod_id:
+        raise RuntimeError(f"RunPod did not return a pod id: {created}")
+
+    comfy_url, agent_url = build_proxy_urls(pod_id)
+    now_iso = now_dt.isoformat()
+    session = create_pod_session(
+        settings.db_path,
+        {
+            "pod_id": pod_id,
+            "name": pod_name,
+            "gpu_id": gpu_id,
+            "cloud": cloud,
+            "hourly_rate_usd": estimate_hourly_rate(gpu_id, cloud),
+            "preset_id": preset["id"],
+            "preset_name": preset["name"],
+            "agent_token": agent_token,
+            "comfy_url": comfy_url,
+            "agent_url": agent_url,
+            "status": str(created.get("desiredStatus") or created.get("status") or "RUNNING").lower(),
+            "disk_gb": disk_gb,
+            "auto_stop_at": stop_at,
+            "idle_terminate_minutes": idle_min,
+            "bootstrap_job_id": None,
+            "created_at": now_iso,
+            "terminated_at": None,
+            "estimated_cost_usd": 0.0,
+            "last_activity_at": now_iso,
+        },
+    )
+    return _strip_secret_session(session)
+
+
+def get_pod_live_status(
+    settings: Settings,
+    pod_id: str,
+    *,
+    runpod_client: RunPodClient | None = None,
+    agent_transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    session = get_pod_session(settings.db_path, pod_id)
+    if not session:
+        raise KeyError(f"Pod session not found: {pod_id}")
+
+    now_dt = datetime.now(timezone.utc)
+    start_dt = _parse_iso(session["created_at"]) or now_dt
+    end_ref = _parse_iso(session.get("terminated_at")) or now_dt
+    elapsed_s = round(max(0.0, (end_ref - start_dt).total_seconds()), 1)
+
+    if session["status"] in ("terminated", "stopped"):
+        return {
+            "session": _strip_secret_session(session),
+            "stage": session["status"],
+            "runpod_status": session["status"].upper(),
+            "elapsed_seconds": elapsed_s,
+        }
+
+    runpod_status: str | None = None
+    error_msg: str | None = None
+    client = runpod_client or (
+        RunPodClient(settings.runpod_api_key, settings.runpod_api_base)
+        if settings.runpod_api_key
+        else None
+    )
+    if client:
+        try:
+            rp = client.get_pod(pod_id)
+            runpod_status = str(rp.get("desiredStatus") or rp.get("status") or "").upper() or None
+        except Exception as exc:
+            error_msg = str(exc)
+
+    agent_reachable = False
+    comfy_ready = False
+    queue_running = 0
+    queue_pending = 0
+    active_jobs = 0
+    disk_free_gb: float | None = None
+    idle_seconds: float | None = None
+    gpu_info: str | None = None
+    jobs: list[dict[str, Any]] = []
+    models: list[dict[str, Any]] = []
+
+    headers = {"Authorization": f"Bearer {session['agent_token']}"}
+    agent_url = session["agent_url"].rstrip("/")
+    try:
+        with httpx.Client(timeout=4.0, transport=agent_transport) as http:
+            hr = http.get(f"{agent_url}/health", headers=headers)
+            if hr.status_code == 200:
+                agent_reachable = True
+                hdata = hr.json()
+                comfy_ready = bool(hdata.get("comfy_ready"))
+                queue_running = int(hdata.get("comfy_queue_running") or 0)
+                queue_pending = int(hdata.get("comfy_queue_pending") or 0)
+                active_jobs = int(hdata.get("active_jobs") or 0)
+                disk_free_gb = hdata.get("disk_free_gb")
+                idle_seconds = hdata.get("idle_seconds")
+                gpu_info = hdata.get("gpu_info")
+
+                jr = http.get(f"{agent_url}/jobs", headers=headers)
+                if jr.status_code == 200:
+                    jobs = list(jr.json().get("jobs") or [])
+
+                mr = http.get(f"{agent_url}/models", headers=headers)
+                if mr.status_code == 200:
+                    models = list(mr.json().get("models") or [])
+    except Exception:
+        agent_reachable = False
+
+    # Sync newly completed HF mirrors back to local saved_loras catalog
+    if jobs and settings.hf_private_repo:
+        for job in jobs:
+            for item in job.get("items") or []:
+                mp = item.get("mirrored_hf_path")
+                if mp and item.get("target_folder") == "loras":
+                    pass  # Mirror path saved immediately when invoked via hot_load_lora
+
+    if runpod_status in ("EXITED", "STOPPED"):
+        stage = "stopped"
+    elif runpod_status in ("TERMINATED", "DELETED"):
+        stage = "terminated"
+    elif not agent_reachable:
+        stage = "provisioning"
+    elif active_jobs > 0:
+        stage = "syncing_models"
+    elif not comfy_ready:
+        stage = "starting_comfy"
+    else:
+        stage = "ready"
+
+    cost_usd = _compute_cost_usd(session, now_dt=now_dt)
+    updates: dict[str, Any] = {"estimated_cost_usd": cost_usd, "status": stage}
+    if active_jobs > 0 or queue_running > 0 or queue_pending > 0:
+        updates["last_activity_at"] = now_dt.isoformat()
+    if stage == "terminated":
+        updates["terminated_at"] = now_dt.isoformat()
+    update_pod_session(settings.db_path, pod_id, **updates)
+    updated_session = get_pod_session(settings.db_path, pod_id) or session
+
+    return {
+        "session": _strip_secret_session(updated_session),
+        "stage": stage,
+        "runpod_status": runpod_status,
+        "agent_reachable": agent_reachable,
+        "comfy_ready": comfy_ready,
+        "comfy_queue_running": queue_running,
+        "comfy_queue_pending": queue_pending,
+        "active_jobs": active_jobs,
+        "disk_free_gb": disk_free_gb,
+        "idle_seconds": idle_seconds,
+        "gpu_info": gpu_info,
+        "elapsed_seconds": elapsed_s,
+        "jobs": jobs,
+        "models": models,
+        "error": error_msg,
+    }
+
+
+def hot_load_lora(
+    settings: Settings,
+    pod_id: str,
+    req: HotLoadLoraRequest,
+    *,
+    agent_transport: httpx.BaseTransport | None = None,
+    civitai_transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    session = get_pod_session(settings.db_path, pod_id)
+    if not session:
+        raise KeyError(f"Pod session not found: {pod_id}")
+
+    saved_lora: dict[str, Any] | None = None
+    sync_item: dict[str, Any]
+
+    if req.saved_lora_id is not None:
+        saved_lora = get_lora(settings.db_path, req.saved_lora_id)
+        if not saved_lora:
+            raise KeyError(f"Saved LoRA not found: {req.saved_lora_id}")
+        private_repo = settings.hf_private_repo.strip()
+        if saved_lora.get("mirrored_hf_path") and private_repo:
+            sync_item = {
+                "source": "hf_private",
+                "target_folder": "loras",
+                "filename": saved_lora["filename"],
+                "repo_id": private_repo,
+                "repo_filename": saved_lora["mirrored_hf_path"],
+                "expected_sha256": saved_lora.get("sha256"),
+                "mirror_to_hf_private": False,
+            }
+        elif saved_lora.get("source") in ("hf_public", "hf_private") and saved_lora.get("hf_repo_id"):
+            sync_item = {
+                "source": saved_lora["source"],
+                "target_folder": "loras",
+                "filename": saved_lora["filename"],
+                "repo_id": saved_lora["hf_repo_id"],
+                "repo_filename": saved_lora["hf_filename"],
+                "expected_sha256": saved_lora.get("sha256"),
+                "mirror_to_hf_private": bool(req.mirror_to_hf_private and private_repo),
+                "mirror_path_in_repo": f"loras/{saved_lora['filename']}",
+            }
+        else:
+            sync_item = {
+                "source": "civitai",
+                "target_folder": "loras",
+                "filename": saved_lora["filename"],
+                "civitai_version_id": int(saved_lora["civitai_version_id"]),
+                "expected_sha256": saved_lora.get("sha256"),
+                "mirror_to_hf_private": bool(req.mirror_to_hf_private and private_repo),
+                "mirror_path_in_repo": f"loras/{saved_lora['filename']}",
+            }
+    elif req.hf_repo_id and req.hf_filename:
+        fname = req.filename or req.hf_filename.split("/")[-1]
+        sync_item = {
+            "source": "hf_public",
+            "target_folder": "loras",
+            "filename": fname,
+            "repo_id": req.hf_repo_id,
+            "repo_filename": req.hf_filename,
+            "mirror_to_hf_private": bool(req.mirror_to_hf_private and settings.hf_private_repo),
+            "mirror_path_in_repo": f"loras/{fname}",
+        }
+    elif req.civitai_url_or_id:
+        resolved = resolve_civitai_model(
+            req.civitai_url_or_id,
+            api_key=settings.civitai_api_key,
+            transport=civitai_transport,
+        )
+        versions = resolved.get("versions") or []
+        if not versions:
+            raise ValueError("Civitai model has no downloadable versions")
+        chosen = next(
+            (v for v in versions if req.civitai_version_id and v["version_id"] == req.civitai_version_id),
+            versions[0],
+        )
+        files = chosen.get("files") or []
+        if not files:
+            raise ValueError("Selected Civitai version has no .safetensors files")
+        f0 = files[0]
+        fname = req.filename or f0["filename"]
+        saved_lora = create_lora(
+            settings.db_path,
+            {
+                "name": f"{resolved['name']} — {chosen['name']}",
+                "base_model": chosen["base_model"],
+                "source": "civitai",
+                "civitai_model_id": resolved["model_id"],
+                "civitai_version_id": chosen["version_id"],
+                "filename": fname,
+                "sha256": f0.get("sha256"),
+                "size_bytes": f0.get("size_bytes"),
+                "preview_url": chosen.get("preview_url") or resolved.get("preview_url"),
+                "trigger_words": chosen.get("trained_words") or [],
+            },
+        )
+        sync_item = {
+            "source": "civitai",
+            "target_folder": "loras",
+            "filename": fname,
+            "civitai_version_id": chosen["version_id"],
+            "expected_sha256": f0.get("sha256"),
+            "mirror_to_hf_private": bool(req.mirror_to_hf_private and settings.hf_private_repo),
+            "mirror_path_in_repo": f"loras/{fname}",
+        }
+    else:
+        raise ValueError("Provide saved_lora_id, civitai_url_or_id, or hf_repo_id + hf_filename")
+
+    headers = {"Authorization": f"Bearer {session['agent_token']}"}
+    agent_url = session["agent_url"].rstrip("/")
+    with httpx.Client(timeout=10.0, transport=agent_transport) as http:
+        resp = http.post(
+            f"{agent_url}/sync",
+            headers=headers,
+            json={"items": [sync_item], "refresh_comfy": True},
+        )
+        resp.raise_for_status()
+        result = resp.json()
+
+    if saved_lora and sync_item.get("mirror_to_hf_private") and sync_item.get("mirror_path_in_repo"):
+        update_lora_mirror_path(settings.db_path, saved_lora["id"], sync_item["mirror_path_in_repo"])
+
+    update_pod_session(settings.db_path, pod_id, last_activity_at=utc_now_iso())
+    return {"ok": True, "job": result, "item": sync_item, "saved_lora_id": saved_lora["id"] if saved_lora else None}
+
+
+def terminate_pod_session(
+    settings: Settings,
+    pod_id: str,
+    *,
+    runpod_client: RunPodClient | None = None,
+) -> dict[str, Any]:
+    session = get_pod_session(settings.db_path, pod_id)
+    if not session:
+        raise KeyError(f"Pod session not found: {pod_id}")
+
+    client = runpod_client or RunPodClient(settings.runpod_api_key, settings.runpod_api_base)
+    if settings.runpod_api_key or runpod_client is not None:
+        client.terminate_pod(pod_id)
+
+    now_dt = datetime.now(timezone.utc)
+    cost = _compute_cost_usd(session, now_dt=now_dt)
+    update_pod_session(
+        settings.db_path,
+        pod_id,
+        status="terminated",
+        terminated_at=now_dt.isoformat(),
+        estimated_cost_usd=cost,
+    )
+    updated = get_pod_session(settings.db_path, pod_id) or session
+    return _strip_secret_session(updated)
+
+
+class IdleWatchdog:
+    """Background daemon that auto-terminates idle ready Pods to keep storage/compute at $0."""
+
+    def __init__(self, settings: Settings, interval_s: float = 30.0) -> None:
+        self.settings = settings
+        self.interval_s = interval_s
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="idle-watchdog")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+
+    def run_once(
+        self,
+        *,
+        runpod_client: RunPodClient | None = None,
+        agent_transport: httpx.BaseTransport | None = None,
+    ) -> list[str]:
+        terminated: list[str] = []
+        active = list_pod_sessions(self.settings.db_path, active_only=True)
+        for sess in active:
+            idle_min = int(sess.get("idle_terminate_minutes") or 0)
+            if idle_min <= 0:
+                continue
+            try:
+                live = get_pod_live_status(
+                    self.settings,
+                    sess["pod_id"],
+                    runpod_client=runpod_client,
+                    agent_transport=agent_transport,
+                )
+            except Exception:
+                continue
+            if live.get("stage") != "ready":
+                continue
+            if live.get("active_jobs", 0) > 0:
+                continue
+            if live.get("comfy_queue_running", 0) > 0 or live.get("comfy_queue_pending", 0) > 0:
+                continue
+            idle_s = live.get("idle_seconds")
+            if idle_s is None:
+                continue
+            if float(idle_s) >= idle_min * 60.0:
+                try:
+                    terminate_pod_session(
+                        self.settings,
+                        sess["pod_id"],
+                        runpod_client=runpod_client,
+                    )
+                    terminated.append(sess["pod_id"])
+                except Exception:
+                    continue
+        return terminated
+
+    def _loop(self) -> None:
+        while not self._stop_event.wait(self.interval_s):
+            self.run_once()

@@ -1,0 +1,184 @@
+"""Pydantic schemas for Diffusion Studio Launcher."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class ModelFileSpec(BaseModel):
+    source: Literal["hf_public", "hf_private", "civitai", "direct_url"]
+    target_folder: str
+    filename: str
+    repo_id: str | None = None
+    repo_filename: str | None = None
+    civitai_version_id: int | None = None
+    url: str | None = None
+    expected_sha256: str | None = None
+    size_label: str | None = None
+    mirror_to_hf_private: bool = False
+    mirror_path_in_repo: str | None = None
+
+
+class PresetCreateRequest(BaseModel):
+    id: str = Field(min_length=2, max_length=64, pattern=r"^[a-z0-9][a-z0-9\-_]*$")
+    name: str = Field(min_length=1, max_length=120)
+    base_model: str = Field(min_length=1, max_length=64)
+    description: str = ""
+    recommended_gpu: str = "NVIDIA GeForce RTX 4090"
+    estimated_vram_gb: int = Field(default=24, ge=4, le=192)
+    files: list[ModelFileSpec] = Field(min_length=1)
+
+
+class PresetOut(BaseModel):
+    id: str
+    name: str
+    base_model: str
+    description: str
+    recommended_gpu: str
+    estimated_vram_gb: int
+    files: list[ModelFileSpec]
+    is_builtin: bool
+    created_at: str
+
+
+class SavedLoraCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=140)
+    base_model: str = Field(min_length=1, max_length=64)
+    source: Literal["civitai", "hf_public", "hf_private", "direct_url"] = "civitai"
+    civitai_model_id: int | None = None
+    civitai_version_id: int | None = None
+    hf_repo_id: str | None = None
+    hf_filename: str | None = None
+    filename: str = Field(min_length=1, max_length=200)
+    sha256: str | None = None
+    size_bytes: int | None = None
+    preview_url: str | None = None
+    trigger_words: list[str] = Field(default_factory=list)
+    mirrored_hf_path: str | None = None
+
+
+class SavedLoraOut(BaseModel):
+    id: int
+    name: str
+    base_model: str
+    source: str
+    civitai_model_id: int | None = None
+    civitai_version_id: int | None = None
+    hf_repo_id: str | None = None
+    hf_filename: str | None = None
+    filename: str
+    sha256: str | None = None
+    size_bytes: int | None = None
+    preview_url: str | None = None
+    trigger_words: list[str] = Field(default_factory=list)
+    mirrored_hf_path: str | None = None
+    created_at: str
+
+
+class CivitaiResolveRequest(BaseModel):
+    url_or_id: str = Field(min_length=1)
+
+
+class CivitaiFileInfo(BaseModel):
+    filename: str
+    size_bytes: int | None = None
+    sha256: str | None = None
+    download_url: str | None = None
+    format: str | None = None
+
+
+class CivitaiVersionInfo(BaseModel):
+    version_id: int
+    name: str
+    base_model: str
+    trained_words: list[str] = Field(default_factory=list)
+    preview_url: str | None = None
+    files: list[CivitaiFileInfo] = Field(default_factory=list)
+
+
+class CivitaiResolveResponse(BaseModel):
+    model_id: int
+    name: str
+    type: str
+    creator: str | None = None
+    preview_url: str | None = None
+    versions: list[CivitaiVersionInfo] = Field(default_factory=list)
+
+
+class PodLaunchRequest(BaseModel):
+    preset_id: str
+    lora_ids: list[int] = Field(default_factory=list)
+    gpu_id: str | None = None
+    cloud: Literal["COMMUNITY", "SECURE"] | None = None
+    disk_gb: int | None = Field(default=None, ge=20, le=250)
+    auto_stop_minutes: int | None = Field(default=None, ge=5, le=240)
+    idle_terminate_minutes: int | None = Field(default=None, ge=0, le=120)
+    mirror_to_hf_private: bool = False
+    image_override: str | None = None
+    name: str | None = None
+
+
+class PodSessionOut(BaseModel):
+    pod_id: str
+    name: str
+    gpu_id: str
+    cloud: str
+    hourly_rate_usd: float
+    preset_id: str
+    preset_name: str
+    comfy_url: str
+    agent_url: str
+    status: str
+    disk_gb: int
+    auto_stop_at: str
+    idle_terminate_minutes: int
+    bootstrap_job_id: str | None = None
+    created_at: str
+    terminated_at: str | None = None
+    estimated_cost_usd: float
+    last_activity_at: str
+
+
+class PodLiveStatusResponse(BaseModel):
+    session: PodSessionOut
+    stage: Literal["provisioning", "syncing_models", "starting_comfy", "ready", "stopped", "terminated", "error"]
+    runpod_status: str | None = None
+    agent_reachable: bool = False
+    comfy_ready: bool = False
+    comfy_queue_running: int = 0
+    comfy_queue_pending: int = 0
+    active_jobs: int = 0
+    disk_free_gb: float | None = None
+    idle_seconds: float | None = None
+    gpu_info: str | None = None
+    elapsed_seconds: float = 0.0
+    jobs: list[dict[str, Any]] = Field(default_factory=list)
+    models: list[dict[str, Any]] = Field(default_factory=list)
+    error: str | None = None
+
+
+class HotLoadLoraRequest(BaseModel):
+    saved_lora_id: int | None = None
+    civitai_url_or_id: str | None = None
+    civitai_version_id: int | None = None
+    hf_repo_id: str | None = None
+    hf_filename: str | None = None
+    filename: str | None = None
+    mirror_to_hf_private: bool = False
+
+
+class HealthResponse(BaseModel):
+    ok: bool = True
+    runpod_configured: bool
+    civitai_configured: bool
+    hf_token_configured: bool
+    hf_private_repo: str | None = None
+    default_image: str
+    default_gpu: str
+    default_cloud: str
+    default_disk_gb: int
+    auto_stop_minutes: int
+    idle_terminate_minutes: int
+    active_pods_count: int

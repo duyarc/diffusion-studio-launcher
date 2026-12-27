@@ -1,0 +1,458 @@
+"""SQLite storage layer for presets, saved LoRAs, and RunPod session history."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+BUILTIN_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "moss-image-sft-int8",
+        "name": "MOSS-Image SFT (INT8)",
+        "base_model": "MOSS Image",
+        "description": "Official OpenMOSS 5B DiT quantized INT8 + Qwen3.5-9B W4A8 encoder + FLUX.2 VAE. Strong typography and JSON layout control.",
+        "recommended_gpu": "NVIDIA GeForce RTX 4090",
+        "estimated_vram_gb": 16,
+        "files": [
+            {
+                "source": "hf_public",
+                "target_folder": "diffusion_models",
+                "filename": "moss_image_sft_int8_convrot.safetensors",
+                "repo_id": "Comfy-Org/MOSS-Image",
+                "repo_filename": "split_files/diffusion_models/moss_image_sft_int8_convrot.safetensors",
+                "size_label": "~5.3 GB",
+            },
+            {
+                "source": "hf_public",
+                "target_folder": "text_encoders",
+                "filename": "qwen3.5_9b_w4a8_gptq.safetensors",
+                "repo_id": "Comfy-Org/MOSS-Image",
+                "repo_filename": "split_files/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
+                "size_label": "~5.5 GB",
+            },
+            {
+                "source": "hf_public",
+                "target_folder": "vae",
+                "filename": "flux2-vae.safetensors",
+                "repo_id": "Comfy-Org/MOSS-Image",
+                "repo_filename": "split_files/vae/flux2-vae.safetensors",
+                "size_label": "~0.3 GB",
+            },
+        ],
+    },
+    {
+        "id": "z-image-turbo",
+        "name": "Z-Image Turbo (6B, 8-step)",
+        "base_model": "ZImageTurbo",
+        "description": "Fast 8-step Apache 2.0 foundation model from Tongyi-MAI. Add or replace diffusion model weights via the importer if you prefer a community fine-tune.",
+        "recommended_gpu": "NVIDIA GeForce RTX 4090",
+        "estimated_vram_gb": 16,
+        "files": [
+            {
+                "source": "hf_public",
+                "target_folder": "diffusion_models",
+                "filename": "z_image_turbo_bf16.safetensors",
+                "repo_id": "Comfy-Org/z_image_turbo",
+                "repo_filename": "split_files/diffusion_models/z_image_turbo_bf16.safetensors",
+                "size_label": "~12.0 GB",
+            },
+            {
+                "source": "hf_public",
+                "target_folder": "text_encoders",
+                "filename": "qwen_3_4b.safetensors",
+                "repo_id": "Comfy-Org/z_image_turbo",
+                "repo_filename": "split_files/text_encoders/qwen_3_4b.safetensors",
+                "size_label": "~7.5 GB",
+            },
+            {
+                "source": "hf_public",
+                "target_folder": "vae",
+                "filename": "ae.safetensors",
+                "repo_id": "Comfy-Org/z_image_turbo",
+                "repo_filename": "split_files/vae/ae.safetensors",
+                "size_label": "~0.3 GB",
+            },
+        ],
+    },
+    {
+        "id": "qwen-image-edit",
+        "name": "Qwen-Image-Edit (FP8)",
+        "base_model": "Qwen",
+        "description": "Instruction-based image editing model paired with Krita AI Diffusion. Strong layout preservation and bilingual text rendering.",
+        "recommended_gpu": "NVIDIA GeForce RTX 4090",
+        "estimated_vram_gb": 22,
+        "files": [
+            {
+                "source": "hf_public",
+                "target_folder": "diffusion_models",
+                "filename": "qwen_image_edit_fp8_e4m3fn.safetensors",
+                "repo_id": "Comfy-Org/Qwen-Image-Edit_ComfyUI",
+                "repo_filename": "split_files/diffusion_models/qwen_image_edit_fp8_e4m3fn.safetensors",
+                "size_label": "~19.0 GB",
+            },
+            {
+                "source": "hf_public",
+                "target_folder": "text_encoders",
+                "filename": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+                "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+                "repo_filename": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+                "size_label": "~8.8 GB",
+            },
+            {
+                "source": "hf_public",
+                "target_folder": "vae",
+                "filename": "qwen_image_vae.safetensors",
+                "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+                "repo_filename": "split_files/vae/qwen_image_vae.safetensors",
+                "size_label": "~0.25 GB",
+            },
+        ],
+    },
+    {
+        "id": "flux2-klein-9b",
+        "name": "FLUX.2 Klein 9B",
+        "base_model": "Flux.2 Klein 9B",
+        "description": "Compact fast FLUX.2 generation and editing preset. Customize weights or mirror quantized variants into your HF Private repo.",
+        "recommended_gpu": "NVIDIA GeForce RTX 4090",
+        "estimated_vram_gb": 20,
+        "files": [
+            {
+                "source": "hf_public",
+                "target_folder": "vae",
+                "filename": "flux2-vae.safetensors",
+                "repo_id": "Comfy-Org/MOSS-Image",
+                "repo_filename": "split_files/vae/flux2-vae.safetensors",
+                "size_label": "~0.3 GB",
+            },
+            {
+                "source": "hf_public",
+                "target_folder": "text_encoders",
+                "filename": "qwen_3_8b_fp8mixed.safetensors",
+                "repo_id": "Comfy-Org/flux2-klein",
+                "repo_filename": "split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors",
+                "size_label": "~8.2 GB",
+            },
+            {
+                "source": "hf_public",
+                "target_folder": "diffusion_models",
+                "filename": "flux-2-klein-9b-fp8.safetensors",
+                "repo_id": "Comfy-Org/flux2-klein",
+                "repo_filename": "split_files/diffusion_models/flux-2-klein-9b-fp8.safetensors",
+                "size_label": "~9.5 GB",
+            },
+        ],
+    },
+]
+
+
+def _connect(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db(db_path: Path) -> None:
+    with _connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS presets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                base_model TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                recommended_gpu TEXT NOT NULL DEFAULT 'NVIDIA GeForce RTX 4090',
+                estimated_vram_gb INTEGER NOT NULL DEFAULT 24,
+                files_json TEXT NOT NULL,
+                is_builtin INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS saved_loras (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                base_model TEXT NOT NULL,
+                source TEXT NOT NULL,
+                civitai_model_id INTEGER,
+                civitai_version_id INTEGER,
+                hf_repo_id TEXT,
+                hf_filename TEXT,
+                filename TEXT NOT NULL,
+                sha256 TEXT,
+                size_bytes INTEGER,
+                preview_url TEXT,
+                trigger_words_json TEXT NOT NULL DEFAULT '[]',
+                mirrored_hf_path TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS pod_sessions (
+                pod_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                gpu_id TEXT NOT NULL,
+                cloud TEXT NOT NULL,
+                hourly_rate_usd REAL NOT NULL,
+                preset_id TEXT NOT NULL,
+                preset_name TEXT NOT NULL,
+                agent_token TEXT NOT NULL,
+                comfy_url TEXT NOT NULL,
+                agent_url TEXT NOT NULL,
+                status TEXT NOT NULL,
+                disk_gb INTEGER NOT NULL,
+                auto_stop_at TEXT NOT NULL,
+                idle_terminate_minutes INTEGER NOT NULL,
+                bootstrap_job_id TEXT,
+                created_at TEXT NOT NULL,
+                terminated_at TEXT,
+                estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+                last_activity_at TEXT NOT NULL
+            );
+            """
+        )
+        now = utc_now_iso()
+        for preset in BUILTIN_PRESETS:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO presets
+                (id, name, base_model, description, recommended_gpu, estimated_vram_gb, files_json, is_builtin, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                (
+                    preset["id"],
+                    preset["name"],
+                    preset["base_model"],
+                    preset["description"],
+                    preset["recommended_gpu"],
+                    preset["estimated_vram_gb"],
+                    json.dumps(preset["files"]),
+                    now,
+                ),
+            )
+        conn.commit()
+
+
+def _row_to_preset(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "base_model": row["base_model"],
+        "description": row["description"],
+        "recommended_gpu": row["recommended_gpu"],
+        "estimated_vram_gb": int(row["estimated_vram_gb"]),
+        "files": json.loads(row["files_json"]),
+        "is_builtin": bool(row["is_builtin"]),
+        "created_at": row["created_at"],
+    }
+
+
+def list_presets(db_path: Path) -> list[dict[str, Any]]:
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM presets ORDER BY is_builtin DESC, created_at DESC"
+        ).fetchall()
+        return [_row_to_preset(r) for r in rows]
+
+
+def get_preset(db_path: Path, preset_id: str) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM presets WHERE id = ?", (preset_id,)).fetchone()
+        return _row_to_preset(row) if row else None
+
+
+def upsert_preset(db_path: Path, data: dict[str, Any]) -> dict[str, Any]:
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO presets
+            (id, name, base_model, description, recommended_gpu, estimated_vram_gb, files_json, is_builtin, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                base_model = excluded.base_model,
+                description = excluded.description,
+                recommended_gpu = excluded.recommended_gpu,
+                estimated_vram_gb = excluded.estimated_vram_gb,
+                files_json = excluded.files_json
+            """,
+            (
+                data["id"],
+                data["name"],
+                data["base_model"],
+                data.get("description", ""),
+                data.get("recommended_gpu", "NVIDIA GeForce RTX 4090"),
+                int(data.get("estimated_vram_gb", 24)),
+                json.dumps(data["files"]),
+                now,
+            ),
+        )
+        conn.commit()
+    return get_preset(db_path, data["id"])  # type: ignore[return-value]
+
+
+def delete_preset(db_path: Path, preset_id: str) -> bool:
+    with _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM presets WHERE id = ? AND is_builtin = 0", (preset_id,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def _row_to_lora(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "name": row["name"],
+        "base_model": row["base_model"],
+        "source": row["source"],
+        "civitai_model_id": row["civitai_model_id"],
+        "civitai_version_id": row["civitai_version_id"],
+        "hf_repo_id": row["hf_repo_id"],
+        "hf_filename": row["hf_filename"],
+        "filename": row["filename"],
+        "sha256": row["sha256"],
+        "size_bytes": row["size_bytes"],
+        "preview_url": row["preview_url"],
+        "trigger_words": json.loads(row["trigger_words_json"] or "[]"),
+        "mirrored_hf_path": row["mirrored_hf_path"],
+        "created_at": row["created_at"],
+    }
+
+
+def list_loras(db_path: Path, base_model: str | None = None) -> list[dict[str, Any]]:
+    with _connect(db_path) as conn:
+        if base_model:
+            rows = conn.execute(
+                "SELECT * FROM saved_loras WHERE lower(base_model) = lower(?) ORDER BY id DESC",
+                (base_model,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM saved_loras ORDER BY id DESC").fetchall()
+        return [_row_to_lora(r) for r in rows]
+
+
+def get_lora(db_path: Path, lora_id: int) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM saved_loras WHERE id = ?", (lora_id,)).fetchone()
+        return _row_to_lora(row) if row else None
+
+
+def create_lora(db_path: Path, data: dict[str, Any]) -> dict[str, Any]:
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO saved_loras
+            (name, base_model, source, civitai_model_id, civitai_version_id, hf_repo_id, hf_filename,
+             filename, sha256, size_bytes, preview_url, trigger_words_json, mirrored_hf_path, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                data["name"],
+                data["base_model"],
+                data.get("source", "civitai"),
+                data.get("civitai_model_id"),
+                data.get("civitai_version_id"),
+                data.get("hf_repo_id"),
+                data.get("hf_filename"),
+                data["filename"],
+                (data.get("sha256") or "").upper() or None,
+                data.get("size_bytes"),
+                data.get("preview_url"),
+                json.dumps(data.get("trigger_words") or []),
+                data.get("mirrored_hf_path"),
+                now,
+            ),
+        )
+        conn.commit()
+        new_id = int(cur.lastrowid)
+    return get_lora(db_path, new_id)  # type: ignore[return-value]
+
+
+def update_lora_mirror_path(db_path: Path, lora_id: int, mirrored_hf_path: str) -> None:
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE saved_loras SET mirrored_hf_path = ? WHERE id = ?",
+            (mirrored_hf_path, lora_id),
+        )
+        conn.commit()
+
+
+def delete_lora(db_path: Path, lora_id: int) -> bool:
+    with _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM saved_loras WHERE id = ?", (lora_id,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def create_pod_session(db_path: Path, session: dict[str, Any]) -> dict[str, Any]:
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO pod_sessions
+            (pod_id, name, gpu_id, cloud, hourly_rate_usd, preset_id, preset_name, agent_token,
+             comfy_url, agent_url, status, disk_gb, auto_stop_at, idle_terminate_minutes,
+             bootstrap_job_id, created_at, terminated_at, estimated_cost_usd, last_activity_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session["pod_id"],
+                session["name"],
+                session["gpu_id"],
+                session["cloud"],
+                float(session["hourly_rate_usd"]),
+                session["preset_id"],
+                session["preset_name"],
+                session["agent_token"],
+                session["comfy_url"],
+                session["agent_url"],
+                session["status"],
+                int(session["disk_gb"]),
+                session["auto_stop_at"],
+                int(session["idle_terminate_minutes"]),
+                session.get("bootstrap_job_id"),
+                session["created_at"],
+                session.get("terminated_at"),
+                float(session.get("estimated_cost_usd", 0.0)),
+                session["last_activity_at"],
+            ),
+        )
+        conn.commit()
+    return get_pod_session(db_path, session["pod_id"])  # type: ignore[return-value]
+
+
+def get_pod_session(db_path: Path, pod_id: str) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM pod_sessions WHERE pod_id = ?", (pod_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def list_pod_sessions(db_path: Path, active_only: bool = False, limit: int = 50) -> list[dict[str, Any]]:
+    with _connect(db_path) as conn:
+        if active_only:
+            rows = conn.execute(
+                "SELECT * FROM pod_sessions WHERE status NOT IN ('terminated', 'stopped', 'error') ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM pod_sessions ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def update_pod_session(db_path: Path, pod_id: str, **updates: Any) -> None:
+    if not updates:
+        return
+    cols = ", ".join(f"{k} = ?" for k in updates.keys())
+    values = list(updates.values()) + [pod_id]
+    with _connect(db_path) as conn:
+        conn.execute(f"UPDATE pod_sessions SET {cols} WHERE pod_id = ?", values)
+        conn.commit()
