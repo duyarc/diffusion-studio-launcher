@@ -18,6 +18,7 @@ from backend.db import (
     create_pod_session,
     get_lora,
     get_pod_session,
+    get_pod_template,
     get_preset,
     list_pod_sessions,
     update_lora_mirror_by_filename,
@@ -99,6 +100,18 @@ if [ -z "$COMFY_DIR" ]; then
   COMFY_DIR="/opt/ComfyUI"
 fi
 export COMFY_MODELS_DIR="$COMFY_DIR/models"
+if [ "${USE_NETWORK_VOLUME:-0}" = "1" ] && [ -d "${NETWORK_VOLUME_PATH:-/workspace}" ]; then
+  export HF_HOME="${NETWORK_VOLUME_PATH:-/workspace}/hf_cache"
+  VOL_MODELS="${NETWORK_VOLUME_PATH:-/workspace}/models"
+  mkdir -p "$HF_HOME" "$VOL_MODELS"
+  if [ ! -L "$COMFY_DIR/models" ]; then
+    cp -rn "$COMFY_DIR/models/." "$VOL_MODELS/" 2>/dev/null || true
+    rm -rf "$COMFY_DIR/models"
+    ln -s "$VOL_MODELS" "$COMFY_DIR/models"
+  fi
+  export COMFY_MODELS_DIR="$VOL_MODELS"
+  echo "[fast-boot] Using Network Volume models at $COMFY_MODELS_DIR"
+fi
 echo "[fast-boot] COMFY_DIR=$COMFY_DIR"
 
 PY=""
@@ -149,20 +162,25 @@ if ! grep -q "moss_image" "$COMFY_DIR/comfy/model_detection.py" 2>/dev/null; the
   fi
 fi
 
-# Clone all 4 required Krita AI Diffusion custom nodes if missing
-for pair in \
-  "comfyui-inpaint-nodes:https://github.com/Acly/comfyui-inpaint-nodes.git" \
-  "comfyui-tooling-nodes:https://github.com/Acly/comfyui-tooling-nodes.git" \
-  "ComfyUI_IPAdapter_plus:https://github.com/cubiq/ComfyUI_IPAdapter_plus.git" \
-  "comfyui_controlnet_aux:https://github.com/Fannovel16/comfyui_controlnet_aux.git"; do
-  name="${pair%%:*}"
-  url="${pair#*:}"
-  if [ ! -d "$COMFY_DIR/custom_nodes/$name" ]; then
-    timeout 45 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 clone --depth 1 "$url" "$COMFY_DIR/custom_nodes/$name" >/dev/null 2>&1 || true
+# Clone all 4 required Krita AI Diffusion custom nodes if requested by template
+if [ "${INCLUDE_KRITA_NODES:-1}" = "1" ]; then
+  echo "[fast-boot] Installing Krita AI Diffusion custom nodes..."
+  for pair in \
+    "comfyui-inpaint-nodes:https://github.com/Acly/comfyui-inpaint-nodes.git" \
+    "comfyui-tooling-nodes:https://github.com/Acly/comfyui-tooling-nodes.git" \
+    "ComfyUI_IPAdapter_plus:https://github.com/cubiq/ComfyUI_IPAdapter_plus.git" \
+    "comfyui_controlnet_aux:https://github.com/Fannovel16/comfyui_controlnet_aux.git"; do
+    name="${pair%%:*}"
+    url="${pair#*:}"
+    if [ ! -d "$COMFY_DIR/custom_nodes/$name" ]; then
+      timeout 45 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 clone --depth 1 "$url" "$COMFY_DIR/custom_nodes/$name" >/dev/null 2>&1 || true
+    fi
+  done
+  if ! "$PY" -c "import einops, timm, skimage, cv2, fvcore, yacs" >/dev/null 2>&1; then
+    "$PY" -m pip install -q --no-cache-dir --timeout 30 --retries 2 einops timm scikit-image opencv-python-headless fvcore yacs || true
   fi
-done
-if ! "$PY" -c "import einops, timm, skimage, cv2, fvcore, yacs" >/dev/null 2>&1; then
-  "$PY" -m pip install -q --no-cache-dir --timeout 30 --retries 2 einops timm scikit-image opencv-python-headless fvcore yacs || true
+else
+  echo "[fast-boot] Skipping Krita custom nodes (Fast-Boot web mode)"
 fi
 
 # Start Pod Agent (:8189), ComfyUI (:8188), and trigger /sync in parallel with ComfyUI boot
@@ -198,14 +216,75 @@ def _is_official_runpod_comfy_image(image: str) -> bool:
     return low.startswith("runpod/comfyui") or low.startswith("docker.io/runpod/comfyui")
 
 
-def _build_fast_boot_injection() -> tuple[dict[str, str], list[str], list[str]]:
+def _build_fast_boot_injection(
+    *,
+    include_krita_nodes: bool = True,
+    network_volume_path: str | None = None,
+) -> tuple[dict[str, str], list[str], list[str]]:
     agent_b64 = base64.b64encode(_POD_AGENT_FILE.read_bytes()).decode("ascii")
     refresh_b64 = base64.b64encode(_REFRESH_NODE_FILE.read_bytes()).decode("ascii")
-    env_extra = {
+    env_extra: dict[str, str] = {
         "POD_AGENT_B64": agent_b64,
         "REFRESH_NODE_B64": refresh_b64,
+        "INCLUDE_KRITA_NODES": "1" if include_krita_nodes else "0",
     }
+    if network_volume_path and network_volume_path.strip():
+        env_extra["USE_NETWORK_VOLUME"] = "1"
+        env_extra["NETWORK_VOLUME_PATH"] = network_volume_path.strip()
     return env_extra, ["/bin/bash", "-c"], [_FAST_BOOT_SCRIPT]
+
+
+def enrich_pod_template(db_path: Path, tpl: dict[str, Any]) -> dict[str, Any]:
+    out = dict(tpl)
+    preset = get_preset(db_path, tpl["preset_id"])
+    out["preset_name"] = preset["name"] if preset else tpl["preset_id"]
+    has_vol = bool((tpl.get("network_volume_id") or "").strip())
+    out["storage_mode"] = "network_volume" if has_vol else "hf_cache"
+    if has_vol:
+        out["estimated_cold_start_s"] = 20
+    elif tpl.get("include_krita"):
+        out["estimated_cold_start_s"] = 90
+    else:
+        out["estimated_cold_start_s"] = 50
+    return out
+
+
+def launch_pod_from_template(
+    settings: Settings,
+    template_id: str,
+    *,
+    runpod_client: RunPodClient | None = None,
+    graphql_transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    tpl = get_pod_template(settings.db_path, template_id)
+    if not tpl:
+        raise KeyError(f"Pod template not found: {template_id}")
+    req = PodLaunchRequest(
+        preset_id=tpl["preset_id"],
+        lora_ids=list(tpl.get("lora_ids") or []),
+        gpu_id=tpl.get("gpu_id"),
+        cloud=tpl.get("cloud"),
+        disk_gb=int(tpl.get("disk_gb") or 45),
+        auto_stop_minutes=int(tpl.get("auto_stop_minutes") or 30),
+        idle_terminate_minutes=int(tpl.get("idle_terminate_minutes") or 0),
+        mirror_to_hf_private=bool(tpl.get("mirror_to_hf_private", True)),
+        image_override=tpl.get("image_override"),
+        name=f"tpl-{tpl['id']}"[:64],
+        auto_fallback=bool(tpl.get("auto_fallback", True)),
+        max_fallback_price_usd=float(tpl.get("max_fallback_price_usd") or 0.75),
+        include_krita_common=bool(tpl.get("include_krita", False)),
+        include_krita_nodes=bool(tpl.get("include_krita", False)),
+        template_id=template_id,
+        network_volume_id=tpl.get("network_volume_id"),
+        network_volume_mount_path=tpl.get("network_volume_mount_path") or "/workspace",
+        datacenter_id=tpl.get("datacenter_id"),
+    )
+    return launch_pod_session(
+        settings,
+        req,
+        runpod_client=runpod_client,
+        graphql_transport=graphql_transport,
+    )
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
@@ -320,27 +399,44 @@ def launch_pod_session(
     runpod_client: RunPodClient | None = None,
     graphql_transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
+    tpl: dict[str, Any] | None = None
+    if request.template_id:
+        tpl = get_pod_template(settings.db_path, request.template_id)
+        if not tpl:
+            raise KeyError(f"Pod template not found: {request.template_id}")
+
     preset = get_preset(settings.db_path, request.preset_id)
     if not preset:
         raise KeyError(f"Preset not found: {request.preset_id}")
 
+    lora_ids = list(request.lora_ids) if request.lora_ids else list((tpl or {}).get("lora_ids") or [])
     loras: list[dict[str, Any]] = []
-    for lid in request.lora_ids:
+    for lid in lora_ids:
         found = get_lora(settings.db_path, lid)
         if found:
             loras.append(found)
 
-    primary_gpu = (request.gpu_id or settings.runpod_default_gpu).strip()
-    primary_cloud = (request.cloud or settings.runpod_default_cloud).upper()
-    disk_gb = int(request.disk_gb or settings.runpod_default_disk_gb)
-    auto_stop_min = int(request.auto_stop_minutes or settings.runpod_auto_stop_minutes)
+    primary_gpu = (request.gpu_id or (tpl or {}).get("gpu_id") or settings.runpod_default_gpu).strip()
+    primary_cloud = (request.cloud or (tpl or {}).get("cloud") or settings.runpod_default_cloud).upper()
+    disk_gb = int(request.disk_gb or (tpl or {}).get("disk_gb") or settings.runpod_default_disk_gb)
+    auto_stop_min = int(request.auto_stop_minutes or (tpl or {}).get("auto_stop_minutes") or settings.runpod_auto_stop_minutes)
     idle_min = (
-        settings.idle_terminate_minutes
+        int((tpl or {}).get("idle_terminate_minutes", settings.idle_terminate_minutes))
         if request.idle_terminate_minutes is None
         else int(request.idle_terminate_minutes)
     )
-    image = (request.image_override or settings.runpod_default_image).strip()
+    image = (request.image_override or (tpl or {}).get("image_override") or settings.runpod_default_image).strip()
     pod_name = (request.name or f"studio-{preset['id']}").strip()[:64]
+    net_vol_id = (request.network_volume_id or (tpl or {}).get("network_volume_id") or "").strip() or None
+    net_vol_path = (request.network_volume_mount_path or (tpl or {}).get("network_volume_mount_path") or "/workspace").strip() or "/workspace"
+    dc_id = (request.datacenter_id or (tpl or {}).get("datacenter_id") or "").strip() or None
+    datacenter_ids = [dc_id] if dc_id else None
+    include_krita_common = bool(request.include_krita_common)
+    include_krita_nodes = (
+        bool(request.include_krita_nodes)
+        if request.include_krita_nodes is not None
+        else include_krita_common
+    )
 
     agent_token = secrets.token_urlsafe(24)
     manifest = build_bootstrap_manifest(
@@ -348,7 +444,7 @@ def launch_pod_session(
         loras,
         hf_private_repo=settings.hf_private_repo,
         mirror_to_hf_private=request.mirror_to_hf_private,
-        include_krita_common=request.include_krita_common,
+        include_krita_common=include_krita_common,
     )
     manifest_b64 = base64.b64encode(json.dumps(manifest).encode("utf-8")).decode("ascii")
 
@@ -371,7 +467,10 @@ def launch_pod_session(
     entrypoint: list[str] | None = None
     cmd: list[str] | None = None
     if _is_official_runpod_comfy_image(image):
-        fb_env, entrypoint, cmd = _build_fast_boot_injection()
+        fb_env, entrypoint, cmd = _build_fast_boot_injection(
+            include_krita_nodes=include_krita_nodes,
+            network_volume_path=(net_vol_path if net_vol_id else None),
+        )
         env.update(fb_env)
 
     tried: list[dict[str, Any]] = []
@@ -393,6 +492,9 @@ def launch_pod_session(
             env=env,
             entrypoint=entrypoint,
             cmd=cmd,
+            network_volume_id=net_vol_id,
+            network_volume_mount_path=net_vol_path,
+            datacenter_ids=datacenter_ids,
         )
     except RunPodError as primary_exc:
         if not is_gpu_unavailable_error(primary_exc):
@@ -412,7 +514,8 @@ def launch_pod_session(
             refresh=True,
             transport=graphql_transport,
         )
-        if request.auto_fallback:
+        allow_fallback = request.auto_fallback and (not net_vol_id or bool(dc_id))
+        if allow_fallback:
             candidates = [
                 g
                 for g in available
@@ -433,6 +536,9 @@ def launch_pod_session(
                         env=env,
                         entrypoint=entrypoint,
                         cmd=cmd,
+                        network_volume_id=net_vol_id,
+                        network_volume_mount_path=net_vol_path,
+                        datacenter_ids=datacenter_ids,
                     )
                     chosen_gpu = cand["gpu_id"]
                     chosen_cloud = cand["cloud"]

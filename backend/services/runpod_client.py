@@ -232,6 +232,9 @@ class RunPodClient:
         ports: list[str] | None = None,
         entrypoint: list[str] | None = None,
         cmd: list[str] | None = None,
+        network_volume_id: str | None = None,
+        network_volume_mount_path: str = "/workspace",
+        datacenter_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "name": name,
@@ -247,6 +250,19 @@ class RunPodClient:
             payload["entrypoint"] = entrypoint
         if cmd is not None:
             payload["cmd"] = cmd
+        if network_volume_id and network_volume_id.strip():
+            payload["mounts"] = {
+                "network": [
+                    {
+                        "volumeId": network_volume_id.strip(),
+                        "path": (network_volume_mount_path or "/workspace").strip(),
+                    }
+                ]
+            }
+        if datacenter_ids:
+            clean_dcs = [d.strip() for d in datacenter_ids if d and d.strip()]
+            if clean_dcs:
+                payload["dataCenterIds"] = clean_dcs
         return self._request("POST", "/pods", json_body=payload)
 
     def get_pod(self, pod_id: str) -> dict[str, Any]:

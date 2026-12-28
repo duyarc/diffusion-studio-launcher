@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 
 from backend.config import get_settings
 from backend.db import init_db
-from backend.routers import health, pods, presets
+from backend.routers import health, pods, presets, templates
 from backend.services.pod_orchestrator import IdleWatchdog
 
 FRONTEND_INDEX = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
@@ -38,6 +38,7 @@ app = FastAPI(
 app.include_router(health.router)
 app.include_router(presets.router)
 app.include_router(pods.router)
+app.include_router(templates.router)
 
 
 @app.get("/", response_class=HTMLResponse)

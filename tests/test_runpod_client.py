@@ -149,3 +149,28 @@ def test_fetch_available_gpus_and_unavailable_detection() -> None:
     assert res[0]["cloud"] == "SECURE"
     assert res[0]["is_mig"] is False
     assert res[2]["is_mig"] is True
+
+
+def test_create_pod_with_network_volume_and_datacenter() -> None:
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(200, json={"id": "vol-pod-1", "status": "RUNNING"})
+
+    client = RunPodClient(api_key="rp_key", transport=httpx.MockTransport(handler))
+    client.create_pod(
+        name="vol-test",
+        image="runpod/comfyui:latest",
+        gpu_id="NVIDIA RTX A5000",
+        cloud="SECURE",
+        disk_gb=45,
+        stop_at="2026-12-28T12:00:00Z",
+        env={"POD_AGENT_TOKEN": "tok"},
+        network_volume_id="agv6w2qcg7",
+        network_volume_mount_path="/workspace",
+        datacenter_ids=["EU-RO-1"],
+    )
+    body = captured["body"]
+    assert body["mounts"] == {"network": [{"volumeId": "agv6w2qcg7", "path": "/workspace"}]}
+    assert body["dataCenterIds"] == ["EU-RO-1"]

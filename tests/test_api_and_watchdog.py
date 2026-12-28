@@ -29,7 +29,15 @@ def _make_settings(tmp_path: Path) -> Settings:
 
 
 def test_api_health_no_secrets_and_crud(tmp_path: Path) -> None:
-    settings = _make_settings(tmp_path)
+    settings = Settings(
+        db_path=tmp_path / "studio.db",
+        runpod_api_key="rp_secret_key",
+        civitai_api_key="civ_secret_key",
+        hf_token="hf_secret_token",
+        hf_private_repo="alice/models",
+        runpod_default_image="runpod/comfyui:latest",
+        idle_terminate_minutes=15,
+    )
     init_db(settings.db_path)
     app.dependency_overrides[get_settings] = lambda: settings
     try:
@@ -46,10 +54,12 @@ def test_api_health_no_secrets_and_crud(tmp_path: Path) -> None:
         assert "civ_secret_key" not in raw
         assert "hf_secret_token" not in raw
 
-        # UI HTML loads
+        # UI HTML loads with 4-tab unified workspace
         ui = client.get("/")
         assert ui.status_code == 200
-        assert "Diffusion Studio Launcher" in ui.text
+        assert "Diffusion Studio" in ui.text
+        for tab_label in ("1. Dataset", "2. Train LoRA", "3. Tạo &amp; Sửa", "4. Templates"):
+            assert tab_label in ui.text
 
         # Preset list has built-ins
         presets = client.get("/api/presets").json()
@@ -74,7 +84,15 @@ def test_api_health_no_secrets_and_crud(tmp_path: Path) -> None:
 
 
 def test_launch_status_and_idle_watchdog(tmp_path: Path) -> None:
-    settings = _make_settings(tmp_path)
+    settings = Settings(
+        db_path=tmp_path / "studio.db",
+        runpod_api_key="rp_secret_key",
+        civitai_api_key="civ_secret_key",
+        hf_token="hf_secret_token",
+        hf_private_repo="alice/models",
+        runpod_default_image="runpod/comfyui:latest",
+        idle_terminate_minutes=15,
+    )
     init_db(settings.db_path)
 
     captured_create: dict = {}
@@ -153,7 +171,15 @@ def test_launch_status_and_idle_watchdog(tmp_path: Path) -> None:
 
 
 def test_remote_pods_reconcile_untracked_and_cleanup(tmp_path: Path) -> None:
-    settings = _make_settings(tmp_path)
+    settings = Settings(
+        db_path=tmp_path / "studio.db",
+        runpod_api_key="rp_secret_key",
+        civitai_api_key="civ_secret_key",
+        hf_token="hf_secret_token",
+        hf_private_repo="alice/models",
+        runpod_default_image="runpod/comfyui:latest",
+        idle_terminate_minutes=15,
+    )
     init_db(settings.db_path)
 
     from backend.db import create_pod_session, get_pod_session, utc_now_iso
@@ -228,7 +254,15 @@ def test_remote_pods_reconcile_untracked_and_cleanup(tmp_path: Path) -> None:
 
 
 def test_auto_fallback_success_and_no_gpu_error(tmp_path: Path) -> None:
-    settings = _make_settings(tmp_path)
+    settings = Settings(
+        db_path=tmp_path / "studio.db",
+        runpod_api_key="rp_secret_key",
+        civitai_api_key="civ_secret_key",
+        hf_token="hf_secret_token",
+        hf_private_repo="alice/models",
+        runpod_default_image="runpod/comfyui:latest",
+        idle_terminate_minutes=15,
+    )
     init_db(settings.db_path)
 
     from backend.models import PodLaunchRequest
@@ -322,7 +356,15 @@ def test_auto_fallback_success_and_no_gpu_error(tmp_path: Path) -> None:
 
 
 def test_mirror_path_persisted_for_preset_and_reused(tmp_path: Path) -> None:
-    settings = _make_settings(tmp_path)
+    settings = Settings(
+        db_path=tmp_path / "studio.db",
+        runpod_api_key="rp_secret_key",
+        civitai_api_key="civ_secret_key",
+        hf_token="hf_secret_token",
+        hf_private_repo="alice/models",
+        runpod_default_image="runpod/comfyui:latest",
+        idle_terminate_minutes=15,
+    )
     init_db(settings.db_path)
 
     from backend.db import create_pod_session, get_preset, upsert_preset, utc_now_iso
@@ -511,7 +553,15 @@ def test_fast_boot_injection_and_moss_path_migration(tmp_path: Path) -> None:
 
 
 def test_crash_loop_restart_count_surfaced_in_status(tmp_path: Path) -> None:
-    settings = _make_settings(tmp_path)
+    settings = Settings(
+        db_path=tmp_path / "studio.db",
+        runpod_api_key="rp_secret_key",
+        civitai_api_key="civ_secret_key",
+        hf_token="hf_secret_token",
+        hf_private_repo="alice/models",
+        runpod_default_image="runpod/comfyui:latest",
+        idle_terminate_minutes=15,
+    )
     init_db(settings.db_path)
 
     from backend.db import create_pod_session, utc_now_iso
@@ -561,4 +611,113 @@ def test_crash_loop_restart_count_surfaced_in_status(tmp_path: Path) -> None:
     assert live["error"] is not None
     assert "crash-loop" in live["error"]
     assert "SECURE" in live["error"]
+
+
+def test_pod_templates_crud_and_launch_krita_flag(tmp_path: Path) -> None:
+    import base64
+
+    settings = Settings(
+        db_path=tmp_path / "studio.db",
+        runpod_api_key="rp_secret_key",
+        civitai_api_key="civ_secret_key",
+        hf_token="hf_secret_token",
+        hf_private_repo="alice/models",
+        runpod_default_image="runpod/comfyui:latest",
+        idle_terminate_minutes=15,
+    )
+    init_db(settings.db_path)
+
+    from backend.config import get_settings
+    from backend.main import app
+    from backend.services.pod_orchestrator import launch_pod_from_template
+
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        client = TestClient(app)
+        # 4 builtin templates seeded
+        r_list = client.get("/api/templates")
+        assert r_list.status_code == 200
+        tpls = r_list.json()
+        by_id = {t["id"]: t for t in tpls}
+        assert {
+            "tpl-dataset-klein9b",
+            "tpl-studio-moss",
+            "tpl-train-moss",
+            "tpl-krita-full",
+        }.issubset(by_id.keys())
+        assert by_id["tpl-studio-moss"]["storage_mode"] == "hf_cache"
+        assert by_id["tpl-studio-moss"]["estimated_cold_start_s"] == 50
+        assert by_id["tpl-krita-full"]["estimated_cold_start_s"] == 90
+
+        # Cannot delete builtin template
+        assert client.delete("/api/templates/tpl-studio-moss").status_code == 400
+
+        # Create custom template with network volume -> cold start 20s
+        r_create = client.post(
+            "/api/templates",
+            json={
+                "id": "tpl-fast-vol",
+                "name": "Studio · Fast Vol",
+                "role": "studio",
+                "preset_id": "moss-image-sft-int8",
+                "gpu_id": "NVIDIA RTX A5000",
+                "cloud": "SECURE",
+                "include_krita": False,
+                "network_volume_id": "vol_abc123",
+                "network_volume_mount_path": "/workspace",
+                "datacenter_id": "EU-RO-1",
+            },
+        )
+        assert r_create.status_code == 200
+        created_tpl = r_create.json()
+        assert created_tpl["storage_mode"] == "network_volume"
+        assert created_tpl["estimated_cold_start_s"] == 20
+
+        # Missing preset rejected
+        assert client.post(
+            "/api/templates",
+            json={"id": "tpl-bad", "name": "Bad", "preset_id": "does-not-exist"},
+        ).status_code == 404
+
+        # Launch non-Krita template -> INCLUDE_KRITA_NODES="0" and no Krita common models
+        captured_studio: dict = {}
+
+        def rp_capture_studio(req: httpx.Request) -> httpx.Response:
+            captured_studio.update(json.loads(req.content.decode("utf-8")))
+            return httpx.Response(200, json={"id": "st-pod-1", "status": "RUNNING"})
+
+        launch_pod_from_template(
+            settings,
+            "tpl-fast-vol",
+            runpod_client=RunPodClient(api_key="rp_s", transport=httpx.MockTransport(rp_capture_studio)),
+        )
+        assert captured_studio["env"]["INCLUDE_KRITA_NODES"] == "0"
+        assert captured_studio["env"]["USE_NETWORK_VOLUME"] == "1"
+        assert captured_studio["mounts"] == {"network": [{"volumeId": "vol_abc123", "path": "/workspace"}]}
+        assert captured_studio["dataCenterIds"] == ["EU-RO-1"]
+        manifest_studio = json.loads(base64.b64decode(captured_studio["env"]["BOOTSTRAP_MANIFEST_B64"]).decode("utf-8"))
+        assert len(manifest_studio["items"]) == 3
+
+        # Launch Krita template -> INCLUDE_KRITA_NODES="1" and 3 Krita common models included
+        captured_krita: dict = {}
+
+        def rp_capture_krita(req: httpx.Request) -> httpx.Response:
+            captured_krita.update(json.loads(req.content.decode("utf-8")))
+            return httpx.Response(200, json={"id": "kr-pod-1", "status": "RUNNING"})
+
+        launch_pod_from_template(
+            settings,
+            "tpl-krita-full",
+            runpod_client=RunPodClient(api_key="rp_s", transport=httpx.MockTransport(rp_capture_krita)),
+        )
+        assert captured_krita["env"]["INCLUDE_KRITA_NODES"] == "1"
+        assert "USE_NETWORK_VOLUME" not in captured_krita["env"]
+        manifest_krita = json.loads(base64.b64decode(captured_krita["env"]["BOOTSTRAP_MANIFEST_B64"]).decode("utf-8"))
+        assert len(manifest_krita["items"]) == 6
+
+        # Delete custom template succeeds
+        assert client.delete("/api/templates/tpl-fast-vol").status_code == 200
+        assert client.delete("/api/templates/tpl-fast-vol").status_code == 404
+    finally:
+        app.dependency_overrides.clear()
 

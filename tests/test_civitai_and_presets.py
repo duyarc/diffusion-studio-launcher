@@ -163,3 +163,15 @@ def test_resolve_prefers_query_version_and_attaches_shared_deps() -> None:
     )
     folders = [f["target_folder"] for f in merged]
     assert folders == ["diffusion_models", "text_encoders", "vae"]
+
+    klein9 = attach_shared_arch_deps(
+        "Flux.2 Klein 9B",
+        [{"source": "civitai", "target_folder": "diffusion_models", "filename": "klein9b_custom.safetensors"}],
+    )
+    assert [f["filename"] for f in klein9] == [
+        "klein9b_custom.safetensors",
+        "qwen_3_8b_fp8mixed.safetensors",
+        "flux2-vae.safetensors",
+    ]
+    assert klein9[1]["repo_id"] == "Comfy-Org/Flux-2-Klein-9B"
+    assert klein9[2]["repo_id"] == "Comfy-Org/Flux-2-Klein-9B"

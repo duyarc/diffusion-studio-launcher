@@ -124,6 +124,58 @@ class PodLaunchRequest(BaseModel):
     auto_fallback: bool = True
     max_fallback_price_usd: float = Field(default=0.75, ge=0.1, le=10.0)
     include_krita_common: bool = True
+    template_id: str | None = None
+    include_krita_nodes: bool | None = None
+    network_volume_id: str | None = None
+    network_volume_mount_path: str = "/workspace"
+    datacenter_id: str | None = None
+
+
+class PodTemplateUpsertRequest(BaseModel):
+    id: str = Field(min_length=2, max_length=64, pattern=r"^[a-z0-9][a-z0-9\-_]*$")
+    name: str = Field(min_length=1, max_length=120)
+    role: Literal["dataset", "train", "studio", "krita"] = "studio"
+    preset_id: str
+    lora_ids: list[int] = Field(default_factory=list)
+    gpu_id: str = "NVIDIA RTX A5000"
+    cloud: Literal["COMMUNITY", "SECURE"] = "SECURE"
+    disk_gb: int = Field(default=45, ge=20, le=250)
+    auto_stop_minutes: int = Field(default=30, ge=5, le=240)
+    idle_terminate_minutes: int = Field(default=15, ge=0, le=120)
+    auto_fallback: bool = True
+    max_fallback_price_usd: float = Field(default=0.75, ge=0.1, le=10.0)
+    mirror_to_hf_private: bool = True
+    include_krita: bool = False
+    image_override: str | None = None
+    network_volume_id: str | None = None
+    network_volume_mount_path: str = "/workspace"
+    datacenter_id: str | None = None
+
+
+class PodTemplateOut(BaseModel):
+    id: str
+    name: str
+    role: Literal["dataset", "train", "studio", "krita"]
+    preset_id: str
+    preset_name: str | None = None
+    lora_ids: list[int] = Field(default_factory=list)
+    gpu_id: str
+    cloud: Literal["COMMUNITY", "SECURE"]
+    disk_gb: int
+    auto_stop_minutes: int
+    idle_terminate_minutes: int
+    auto_fallback: bool
+    max_fallback_price_usd: float
+    mirror_to_hf_private: bool
+    include_krita: bool
+    image_override: str | None = None
+    network_volume_id: str | None = None
+    network_volume_mount_path: str = "/workspace"
+    datacenter_id: str | None = None
+    storage_mode: Literal["hf_cache", "network_volume"] = "hf_cache"
+    estimated_cold_start_s: int = 50
+    is_builtin: bool
+    created_at: str
 
 
 class PodSessionOut(BaseModel):
@@ -164,6 +216,7 @@ class PodLiveStatusResponse(BaseModel):
     idle_seconds: float | None = None
     gpu_info: str | None = None
     elapsed_seconds: float = 0.0
+    restart_count: int = 0
     jobs: list[dict[str, Any]] = Field(default_factory=list)
     models: list[dict[str, Any]] = Field(default_factory=list)
     error: str | None = None

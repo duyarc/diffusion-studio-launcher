@@ -150,6 +150,124 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
             },
         ],
     },
+    {
+        "id": "flux2-klein-9b-fp8",
+        "name": "FLUX.2 Klein 9B (FP8)",
+        "base_model": "Flux.2 Klein 9B",
+        "description": "Fast 9B multi-reference generation & editing preset (requires HF access for BFL FP8 or replace with Civitai Klein 9B checkpoint).",
+        "recommended_gpu": "NVIDIA RTX A5000",
+        "estimated_vram_gb": 22,
+        "files": [
+            {
+                "source": "hf_public",
+                "target_folder": "diffusion_models",
+                "filename": "flux-2-klein-9b-fp8.safetensors",
+                "repo_id": "black-forest-labs/FLUX.2-klein-9b-fp8",
+                "repo_filename": "flux-2-klein-9b-fp8.safetensors",
+                "size_label": "~9.4 GB",
+            },
+            {
+                "source": "hf_public",
+                "target_folder": "text_encoders",
+                "filename": "qwen_3_8b_fp8mixed.safetensors",
+                "repo_id": "Comfy-Org/Flux-2-Klein-9B",
+                "repo_filename": "split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors",
+                "size_label": "~8.0 GB",
+            },
+            {
+                "source": "hf_public",
+                "target_folder": "vae",
+                "filename": "flux2-vae.safetensors",
+                "repo_id": "Comfy-Org/Flux-2-Klein-9B",
+                "repo_filename": "split_files/vae/flux2-vae.safetensors",
+                "size_label": "~0.3 GB",
+            },
+        ],
+    },
+]
+
+
+BUILTIN_TEMPLATES: list[dict[str, Any]] = [
+    {
+        "id": "tpl-dataset-klein9b",
+        "name": "Dataset · FLUX.2 Klein 9B",
+        "role": "dataset",
+        "preset_id": "flux2-klein-9b-fp8",
+        "lora_ids": [],
+        "gpu_id": "NVIDIA RTX A5000",
+        "cloud": "SECURE",
+        "disk_gb": 45,
+        "auto_stop_minutes": 30,
+        "idle_terminate_minutes": 15,
+        "auto_fallback": True,
+        "max_fallback_price_usd": 0.75,
+        "mirror_to_hf_private": True,
+        "include_krita": False,
+        "image_override": None,
+        "network_volume_id": None,
+        "network_volume_mount_path": "/workspace",
+        "datacenter_id": None,
+    },
+    {
+        "id": "tpl-studio-moss",
+        "name": "Studio · MOSS-Image",
+        "role": "studio",
+        "preset_id": "moss-image-sft-int8",
+        "lora_ids": [],
+        "gpu_id": "NVIDIA RTX A5000",
+        "cloud": "SECURE",
+        "disk_gb": 45,
+        "auto_stop_minutes": 30,
+        "idle_terminate_minutes": 15,
+        "auto_fallback": True,
+        "max_fallback_price_usd": 0.75,
+        "mirror_to_hf_private": True,
+        "include_krita": False,
+        "image_override": None,
+        "network_volume_id": None,
+        "network_volume_mount_path": "/workspace",
+        "datacenter_id": None,
+    },
+    {
+        "id": "tpl-train-moss",
+        "name": "Train · AI-Toolkit MOSS",
+        "role": "train",
+        "preset_id": "moss-image-sft-int8",
+        "lora_ids": [],
+        "gpu_id": "NVIDIA A40",
+        "cloud": "SECURE",
+        "disk_gb": 60,
+        "auto_stop_minutes": 60,
+        "idle_terminate_minutes": 15,
+        "auto_fallback": True,
+        "max_fallback_price_usd": 0.90,
+        "mirror_to_hf_private": True,
+        "include_krita": False,
+        "image_override": None,
+        "network_volume_id": None,
+        "network_volume_mount_path": "/workspace",
+        "datacenter_id": None,
+    },
+    {
+        "id": "tpl-krita-full",
+        "name": "Krita · Full Nodes",
+        "role": "krita",
+        "preset_id": "moss-image-sft-int8",
+        "lora_ids": [],
+        "gpu_id": "NVIDIA RTX A5000",
+        "cloud": "SECURE",
+        "disk_gb": 45,
+        "auto_stop_minutes": 30,
+        "idle_terminate_minutes": 15,
+        "auto_fallback": True,
+        "max_fallback_price_usd": 0.75,
+        "mirror_to_hf_private": True,
+        "include_krita": True,
+        "image_override": None,
+        "network_volume_id": None,
+        "network_volume_mount_path": "/workspace",
+        "datacenter_id": None,
+    },
 ]
 
 
@@ -247,10 +365,18 @@ SHARED_ARCH_DEPS: dict[str, list[dict[str, Any]]] = {
     "flux.2 klein 9b": [
         {
             "source": "hf_public",
+            "target_folder": "text_encoders",
+            "filename": "qwen_3_8b_fp8mixed.safetensors",
+            "repo_id": "Comfy-Org/Flux-2-Klein-9B",
+            "repo_filename": "split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors",
+            "size_label": "~8.0 GB",
+        },
+        {
+            "source": "hf_public",
             "target_folder": "vae",
             "filename": "flux2-vae.safetensors",
-            "repo_id": "Comfy-Org/MOSS-Image",
-            "repo_filename": "vae/flux2-vae.safetensors",
+            "repo_id": "Comfy-Org/Flux-2-Klein-9B",
+            "repo_filename": "split_files/vae/flux2-vae.safetensors",
             "size_label": "~0.3 GB",
         },
     ],
@@ -335,9 +461,64 @@ def init_db(db_path: Path) -> None:
                 estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
                 last_activity_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS pod_templates (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'studio',
+                preset_id TEXT NOT NULL,
+                lora_ids_json TEXT NOT NULL DEFAULT '[]',
+                gpu_id TEXT NOT NULL DEFAULT 'NVIDIA RTX A5000',
+                cloud TEXT NOT NULL DEFAULT 'SECURE',
+                disk_gb INTEGER NOT NULL DEFAULT 45,
+                auto_stop_minutes INTEGER NOT NULL DEFAULT 30,
+                idle_terminate_minutes INTEGER NOT NULL DEFAULT 15,
+                auto_fallback INTEGER NOT NULL DEFAULT 1,
+                max_fallback_price_usd REAL NOT NULL DEFAULT 0.75,
+                mirror_to_hf_private INTEGER NOT NULL DEFAULT 1,
+                include_krita INTEGER NOT NULL DEFAULT 0,
+                image_override TEXT,
+                network_volume_id TEXT,
+                network_volume_mount_path TEXT NOT NULL DEFAULT '/workspace',
+                datacenter_id TEXT,
+                is_builtin INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
             """
         )
         now = utc_now_iso()
+        for tpl in BUILTIN_TEMPLATES:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO pod_templates
+                (id, name, role, preset_id, lora_ids_json, gpu_id, cloud, disk_gb,
+                 auto_stop_minutes, idle_terminate_minutes, auto_fallback, max_fallback_price_usd,
+                 mirror_to_hf_private, include_krita, image_override, network_volume_id,
+                 network_volume_mount_path, datacenter_id, is_builtin, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                (
+                    tpl["id"],
+                    tpl["name"],
+                    tpl["role"],
+                    tpl["preset_id"],
+                    json.dumps(tpl.get("lora_ids") or []),
+                    tpl["gpu_id"],
+                    tpl["cloud"],
+                    int(tpl["disk_gb"]),
+                    int(tpl["auto_stop_minutes"]),
+                    int(tpl["idle_terminate_minutes"]),
+                    1 if tpl.get("auto_fallback", True) else 0,
+                    float(tpl.get("max_fallback_price_usd", 0.75)),
+                    1 if tpl.get("mirror_to_hf_private", True) else 0,
+                    1 if tpl.get("include_krita", False) else 0,
+                    tpl.get("image_override"),
+                    tpl.get("network_volume_id"),
+                    tpl.get("network_volume_mount_path") or "/workspace",
+                    tpl.get("datacenter_id"),
+                    now,
+                ),
+            )
         for preset in BUILTIN_PRESETS:
             existing_row = conn.execute(
                 "SELECT files_json, is_builtin FROM presets WHERE id = ?",
@@ -667,3 +848,109 @@ def update_pod_session(db_path: Path, pod_id: str, **updates: Any) -> None:
     with _connect(db_path) as conn:
         conn.execute(f"UPDATE pod_sessions SET {cols} WHERE pod_id = ?", values)
         conn.commit()
+
+
+def _row_to_template(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "role": row["role"],
+        "preset_id": row["preset_id"],
+        "lora_ids": [int(x) for x in json.loads(row["lora_ids_json"] or "[]")],
+        "gpu_id": row["gpu_id"],
+        "cloud": row["cloud"],
+        "disk_gb": int(row["disk_gb"]),
+        "auto_stop_minutes": int(row["auto_stop_minutes"]),
+        "idle_terminate_minutes": int(row["idle_terminate_minutes"]),
+        "auto_fallback": bool(row["auto_fallback"]),
+        "max_fallback_price_usd": float(row["max_fallback_price_usd"]),
+        "mirror_to_hf_private": bool(row["mirror_to_hf_private"]),
+        "include_krita": bool(row["include_krita"]),
+        "image_override": row["image_override"] or None,
+        "network_volume_id": row["network_volume_id"] or None,
+        "network_volume_mount_path": row["network_volume_mount_path"] or "/workspace",
+        "datacenter_id": row["datacenter_id"] or None,
+        "is_builtin": bool(row["is_builtin"]),
+        "created_at": row["created_at"],
+    }
+
+
+def list_pod_templates(db_path: Path) -> list[dict[str, Any]]:
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM pod_templates ORDER BY is_builtin DESC, role ASC, name ASC"
+        ).fetchall()
+        return [_row_to_template(r) for r in rows]
+
+
+def get_pod_template(db_path: Path, template_id: str) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM pod_templates WHERE id = ?", (template_id,)).fetchone()
+        return _row_to_template(row) if row else None
+
+
+def upsert_pod_template(db_path: Path, data: dict[str, Any]) -> dict[str, Any]:
+    now = utc_now_iso()
+    image_override = (data.get("image_override") or "").strip() or None
+    net_vol_id = (data.get("network_volume_id") or "").strip() or None
+    net_vol_path = (data.get("network_volume_mount_path") or "/workspace").strip() or "/workspace"
+    dc_id = (data.get("datacenter_id") or "").strip() or None
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO pod_templates
+            (id, name, role, preset_id, lora_ids_json, gpu_id, cloud, disk_gb,
+             auto_stop_minutes, idle_terminate_minutes, auto_fallback, max_fallback_price_usd,
+             mirror_to_hf_private, include_krita, image_override, network_volume_id,
+             network_volume_mount_path, datacenter_id, is_builtin, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                role = excluded.role,
+                preset_id = excluded.preset_id,
+                lora_ids_json = excluded.lora_ids_json,
+                gpu_id = excluded.gpu_id,
+                cloud = excluded.cloud,
+                disk_gb = excluded.disk_gb,
+                auto_stop_minutes = excluded.auto_stop_minutes,
+                idle_terminate_minutes = excluded.idle_terminate_minutes,
+                auto_fallback = excluded.auto_fallback,
+                max_fallback_price_usd = excluded.max_fallback_price_usd,
+                mirror_to_hf_private = excluded.mirror_to_hf_private,
+                include_krita = excluded.include_krita,
+                image_override = excluded.image_override,
+                network_volume_id = excluded.network_volume_id,
+                network_volume_mount_path = excluded.network_volume_mount_path,
+                datacenter_id = excluded.datacenter_id
+            """,
+            (
+                data["id"],
+                data["name"],
+                data.get("role", "studio"),
+                data["preset_id"],
+                json.dumps([int(x) for x in (data.get("lora_ids") or [])]),
+                data.get("gpu_id", "NVIDIA RTX A5000"),
+                str(data.get("cloud", "SECURE")).upper(),
+                int(data.get("disk_gb", 45)),
+                int(data.get("auto_stop_minutes", 30)),
+                int(data.get("idle_terminate_minutes", 15)),
+                1 if data.get("auto_fallback", True) else 0,
+                float(data.get("max_fallback_price_usd", 0.75)),
+                1 if data.get("mirror_to_hf_private", True) else 0,
+                1 if data.get("include_krita", False) else 0,
+                image_override,
+                net_vol_id,
+                net_vol_path,
+                dc_id,
+                now,
+            ),
+        )
+        conn.commit()
+    return get_pod_template(db_path, data["id"])  # type: ignore[return-value]
+
+
+def delete_pod_template(db_path: Path, template_id: str) -> bool:
+    with _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM pod_templates WHERE id = ? AND is_builtin = 0", (template_id,))
+        conn.commit()
+        return cur.rowcount > 0
