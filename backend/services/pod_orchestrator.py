@@ -119,7 +119,7 @@ COMFY_REFRESH_DEST="$COMFY_DIR/custom_nodes/diffusion_studio_refresh/__init__.py
 
 if ! "$PY" -c "import fastapi, uvicorn, httpx, huggingface_hub, hf_xet" >/dev/null 2>&1; then
   echo "[fast-boot] Installing lightweight agent deps..."
-  "$PY" -m pip install -q --no-cache-dir fastapi uvicorn httpx "huggingface_hub>=0.29" hf-xet
+  "$PY" -m pip install -q --no-cache-dir --timeout 30 --retries 2 fastapi uvicorn httpx "huggingface_hub>=0.29" hf-xet
 fi
 
 if ! command -v aria2c >/dev/null 2>&1 || ! command -v gcc >/dev/null 2>&1; then
@@ -132,12 +132,49 @@ if ! command -v aria2c >/dev/null 2>&1 || ! command -v gcc >/dev/null 2>&1; then
   fi
 fi
 
-# Start Pod Agent (:8189) and trigger /sync BEFORE ComfyUI upgrade so downloads run in parallel
+# Auto-upgrade ComfyUI in-place BEFORE /sync so hf-xet never starves GitHub/PyPI
+if ! grep -q "moss_image" "$COMFY_DIR/comfy/model_detection.py" 2>/dev/null; then
+  echo "[fast-boot] Upgrading ComfyUI to latest master for MOSS-Image / int8_convrot support..."
+  if curl -fSL --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 2 \
+      -o /tmp/comfy_master.tar.gz \
+      https://github.com/comfyanonymous/ComfyUI/archive/refs/heads/master.tar.gz; then
+    tar -xzf /tmp/comfy_master.tar.gz --strip-components=1 -C "$COMFY_DIR"
+    rm -f /tmp/comfy_master.tar.gz
+  else
+    echo "[fast-boot] WARNING: ComfyUI master tarball download failed; continuing with baked version"
+  fi
+  if [ -f "$COMFY_DIR/requirements.txt" ]; then
+    grep -vE '^(torch|torchvision|torchaudio)([=<>!~ ]|$)' "$COMFY_DIR/requirements.txt" > /tmp/comfy_req_notorch.txt
+    "$PY" -m pip install -q --no-cache-dir --timeout 30 --retries 2 -r /tmp/comfy_req_notorch.txt || true
+  fi
+fi
+
+# Clone all 4 required Krita AI Diffusion custom nodes if missing
+for pair in \
+  "comfyui-inpaint-nodes:https://github.com/Acly/comfyui-inpaint-nodes.git" \
+  "comfyui-tooling-nodes:https://github.com/Acly/comfyui-tooling-nodes.git" \
+  "ComfyUI_IPAdapter_plus:https://github.com/cubiq/ComfyUI_IPAdapter_plus.git" \
+  "comfyui_controlnet_aux:https://github.com/Fannovel16/comfyui_controlnet_aux.git"; do
+  name="${pair%%:*}"
+  url="${pair#*:}"
+  if [ ! -d "$COMFY_DIR/custom_nodes/$name" ]; then
+    timeout 45 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 clone --depth 1 "$url" "$COMFY_DIR/custom_nodes/$name" >/dev/null 2>&1 || true
+  fi
+done
+if ! "$PY" -c "import einops, timm, skimage, cv2, fvcore, yacs" >/dev/null 2>&1; then
+  "$PY" -m pip install -q --no-cache-dir --timeout 30 --retries 2 einops timm scikit-image opencv-python-headless fvcore yacs || true
+fi
+
+# Start Pod Agent (:8189), ComfyUI (:8188), and trigger /sync in parallel with ComfyUI boot
 echo "[fast-boot] Starting Pod Agent on :8189..."
 "$PY" -m uvicorn agent:app --app-dir /tmp/studio-agent --host 0.0.0.0 --port 8189 &
 AGENT_PID=$!
 COMFY_PID=""
 trap 'kill "$AGENT_PID" ${COMFY_PID:+"$COMFY_PID"} 2>/dev/null || true' TERM INT
+
+echo "[fast-boot] Starting ComfyUI on :8188..."
+"$PY" "$COMFY_DIR/main.py" --listen 0.0.0.0 --port 8188 --enable-cors-header "*" &
+COMFY_PID=$!
 
 if [ -n "${BOOTSTRAP_MANIFEST_B64:-}" ]; then
   (
@@ -151,44 +188,6 @@ if [ -n "${BOOTSTRAP_MANIFEST_B64:-}" ]; then
     curl -sf -X POST "http://127.0.0.1:8189/sync" -H "Content-Type: application/json" "${AUTH_ARGS[@]}" -d "$MANIFEST_JSON" || echo "[bootstrap] /sync failed"
   ) &
 fi
-
-# Auto-upgrade ComfyUI in-place if MOSS-Image / int8_convrot support is missing
-if ! grep -q "moss_image" "$COMFY_DIR/comfy/model_detection.py" 2>/dev/null; then
-  echo "[fast-boot] Upgrading ComfyUI to latest master for MOSS-Image / int8_convrot support..."
-  UPGRADED=0
-  if [ -d "$COMFY_DIR/.git" ]; then
-    if git -C "$COMFY_DIR" fetch --depth 1 origin master && git -C "$COMFY_DIR" reset --hard origin/master; then
-      UPGRADED=1
-    fi
-  fi
-  if [ "$UPGRADED" -eq 0 ]; then
-    curl -sL https://github.com/comfyanonymous/ComfyUI/archive/refs/heads/master.tar.gz | tar -xz --strip-components=1 -C "$COMFY_DIR"
-  fi
-  if [ -f "$COMFY_DIR/requirements.txt" ]; then
-    grep -vE '^(torch|torchvision|torchaudio)([=<>!~ ]|$)' "$COMFY_DIR/requirements.txt" > /tmp/comfy_req_notorch.txt
-    "$PY" -m pip install -q --no-cache-dir -r /tmp/comfy_req_notorch.txt || true
-  fi
-fi
-
-# Clone all 4 required Krita AI Diffusion custom nodes if missing
-for pair in \
-  "comfyui-inpaint-nodes:https://github.com/Acly/comfyui-inpaint-nodes.git" \
-  "comfyui-tooling-nodes:https://github.com/Acly/comfyui-tooling-nodes.git" \
-  "ComfyUI_IPAdapter_plus:https://github.com/cubiq/ComfyUI_IPAdapter_plus.git" \
-  "comfyui_controlnet_aux:https://github.com/Fannovel16/comfyui_controlnet_aux.git"; do
-  name="${pair%%:*}"
-  url="${pair#*:}"
-  if [ ! -d "$COMFY_DIR/custom_nodes/$name" ]; then
-    git clone --depth 1 "$url" "$COMFY_DIR/custom_nodes/$name" >/dev/null 2>&1 || true
-  fi
-done
-if ! "$PY" -c "import einops, timm, skimage, cv2, fvcore, yacs" >/dev/null 2>&1; then
-  "$PY" -m pip install -q --no-cache-dir einops timm scikit-image opencv-python-headless fvcore yacs || true
-fi
-
-echo "[fast-boot] Starting ComfyUI on :8188..."
-"$PY" "$COMFY_DIR/main.py" --listen 0.0.0.0 --port 8188 --enable-cors-header "*" &
-COMFY_PID=$!
 
 wait -n "$AGENT_PID" "$COMFY_PID"
 """

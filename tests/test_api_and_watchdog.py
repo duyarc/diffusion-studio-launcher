@@ -484,11 +484,14 @@ def test_fast_boot_injection_and_moss_path_migration(tmp_path: Path) -> None:
     boot_script = captured["cmd"][0]
     assert "moss_image" in boot_script
     assert "model_detection.py" in boot_script
-    assert "master.tar.gz" in boot_script
+    assert "comfy_master.tar.gz" in boot_script
+    assert "--max-time 60" in boot_script
+    assert "timeout 45 git" in boot_script
+    assert "--timeout 30" in boot_script
     assert "requirements.txt" in boot_script
     assert "torch|torchvision|torchaudio" in boot_script
     assert boot_script.index("uvicorn agent:app") < boot_script.index("Starting ComfyUI")
-    assert boot_script.index("http://127.0.0.1:8189/sync") < boot_script.index("Upgrading ComfyUI")
+    assert boot_script.index("Upgrading ComfyUI") < boot_script.index("http://127.0.0.1:8189/sync")
 
     # Confirm Krita common models toggle works
     from backend.db import get_preset
