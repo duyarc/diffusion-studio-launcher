@@ -699,6 +699,276 @@
     }
     .toast.err { border-color: rgba(233, 91, 106, 0.6); color: #ffc2c8; }
 
+    /* Tab 1: Dataset Workspace */
+    .ds-layout {
+      display: grid;
+      grid-template-columns: 310px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    .ds-sidebar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+    }
+    .ds-new-box {
+      display: none;
+      margin-top: 8px;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0e121a;
+    }
+    .dropzone {
+      margin: 12px 0 8px;
+      padding: 18px 12px;
+      border: 1.5px dashed var(--border);
+      border-radius: 8px;
+      background: #0e121a;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: border-color 0.12s, background 0.12s, color 0.12s;
+    }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(79, 140, 255, 0.06);
+      color: var(--text);
+    }
+    .triage-summary {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 10px;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 12px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: #0f141e;
+      border: 1px solid var(--border-soft);
+    }
+    .triage-summary .err-stat { color: #ff9da8; }
+    .radio-group {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin-top: 4px;
+    }
+    .radio-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .radio-row input { width: auto; accent-color: var(--accent); }
+    .btn-block { width: 100%; padding: 9px 12px; margin-top: 12px; }
+
+    .ds-main {
+      display: flex;
+      flex-direction: column;
+      min-height: 520px;
+      overflow: hidden;
+    }
+    .ds-filters {
+      display: inline-flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .ds-filter-pill {
+      padding: 3px 9px;
+      font-size: 11.5px;
+      font-weight: 500;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+    }
+    .ds-filter-pill:hover { color: var(--text); background: var(--surface-2); }
+    .ds-filter-pill.active {
+      background: var(--surface-2);
+      border-color: var(--dim);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .ds-prog {
+      display: none;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border-soft);
+      background: #10151f;
+    }
+    .ds-prog-track {
+      height: 4px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .ds-prog-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.25s ease;
+    }
+    .ds-anchors-wrap {
+      display: none;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border-soft);
+      background: #10151e;
+    }
+    .ds-anchors {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 7px;
+    }
+    .ds-anchor-chip {
+      position: relative;
+      width: 54px;
+      height: 72px;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid rgba(79, 140, 255, 0.55);
+      background: #0e121a;
+      cursor: pointer;
+    }
+    .ds-anchor-chip img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .ds-anchor-rm {
+      position: absolute;
+      top: 2px;
+      right: 2px;
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      border-radius: 50%;
+      border: 0;
+      background: rgba(9, 12, 18, 0.85);
+      color: #fff;
+      font-size: 11px;
+      line-height: 1;
+      opacity: 0;
+    }
+    .ds-anchor-chip:hover .ds-anchor-rm { opacity: 1; }
+
+    .ds-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+      gap: 10px;
+      padding: 14px;
+      flex: 1;
+      align-content: start;
+    }
+    .ds-card {
+      position: relative;
+      aspect-ratio: 3 / 4;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #0e121a;
+      cursor: pointer;
+      transition: border-color 0.12s, opacity 0.12s;
+    }
+    .ds-card.focused {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+    .ds-card.dropped { opacity: 0.45; }
+    .ds-card img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .ds-card-acts {
+      position: absolute;
+      top: 5px;
+      right: 5px;
+      display: flex;
+      gap: 3px;
+      opacity: 0;
+      transition: opacity 0.12s;
+    }
+    .ds-card:hover .ds-card-acts,
+    .ds-card:focus-within .ds-card-acts { opacity: 1; }
+    @media (hover: none) and (any-hover: none) {
+      .ds-card-acts, .ds-anchor-rm { opacity: 1; }
+    }
+    .ds-act-btn {
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(9, 12, 18, 0.82);
+      color: var(--text);
+      font-size: 12px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ds-act-btn.on {
+      border-color: rgba(79, 140, 255, 0.7);
+      color: #9ec0ff;
+    }
+    .ds-act-btn.ok {
+      border-color: rgba(56, 201, 122, 0.65);
+      color: #96e4b8;
+    }
+    .ds-act-btn.del:hover {
+      border-color: rgba(233, 91, 106, 0.7);
+      color: #ff9da8;
+    }
+    .ds-card-anchor-dot {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(79, 140, 255, 0.88);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .ds-card-foot {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      padding: 18px 7px 6px;
+      background: linear-gradient(transparent, rgba(7, 10, 15, 0.9));
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+    .ds-card-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: #dce3f0;
+    }
+    .ds-bottom {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-top: 1px solid var(--border-soft);
+      background: #10151e;
+    }
+
+    @media (max-width: 900px) {
+      .ds-layout { grid-template-columns: 1fr; }
+    }
     @media (max-width: 820px) {
       .topbar { padding: 0 12px; gap: 8px; }
       .nav-tab { padding: 0 8px; font-size: 12px; }
@@ -715,10 +985,10 @@
         <span>Diffusion Studio</span>
       </div>
       <nav class="nav-tabs" aria-label="Điều hướng chính">
-        <button class="nav-tab" data-tab="dataset" onclick="switchTab('dataset')">1. Dataset</button>
+        <button class="nav-tab active" data-tab="dataset" onclick="switchTab('dataset')">1. Dataset</button>
         <button class="nav-tab" data-tab="train" onclick="switchTab('train')">2. Train LoRA</button>
         <button class="nav-tab" data-tab="studio" onclick="switchTab('studio')">3. Tạo &amp; Sửa</button>
-        <button class="nav-tab active" data-tab="templates" onclick="switchTab('templates')">4. Templates</button>
+        <button class="nav-tab" data-tab="templates" onclick="switchTab('templates')">4. Templates</button>
       </nav>
     </div>
 
@@ -735,12 +1005,108 @@
   </header>
 
   <main>
-    <!-- TAB 1: Dataset (Stage 2 shell) -->
-    <section id="view-dataset" class="view">
-      <div class="stage-shell">
-        <h2>1. Dataset</h2>
-        <p>Tự lọc ảnh gốc (độ nét, góc mặt, trùng lặp) và sinh bộ 18–20 ảnh đa góc bằng FLUX.2 Klein 9B sẽ hoàn thiện ở Chặng 2.</p>
-        <button class="btn-primary" onclick="launchTemplate('tpl-dataset-klein9b')">Bật Dataset · FLUX.2 Klein 9B</button>
+    <!-- TAB 1: Dataset -->
+    <section id="view-dataset" class="view active">
+      <div class="ds-layout">
+        <!-- Left Sidebar -->
+        <div class="ds-sidebar">
+          <div class="field" style="margin-bottom:6px;">
+            <label for="ds-select">Bộ dataset</label>
+            <div class="row-flex">
+              <select id="ds-select" onchange="selectDataset(this.value)"></select>
+              <button class="btn-sm" type="button" style="white-space:nowrap;" onclick="toggleNewDatasetBox()">+ Mới</button>
+              <button id="btn-ds-del" class="btn-ghost btn-icon" type="button" title="Xóa dataset" aria-label="Xóa dataset" onclick="deleteCurrentDataset()">×</button>
+            </div>
+            <div id="ds-new-box" class="ds-new-box">
+              <div class="field" style="margin-bottom:8px;">
+                <input id="ds-new-name" type="text" placeholder="Tên bộ ảnh (vd: Mina)" />
+              </div>
+              <div class="row-flex">
+                <input id="ds-new-trigger" class="mono" type="text" placeholder="Trigger (vd: ohwx_mina)" onkeydown="if(event.key==='Enter')createNewDataset()" />
+                <button class="btn-primary btn-sm" type="button" onclick="createNewDataset()">Tạo</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="ds-dropzone" class="dropzone" onclick="$('ds-file-input').click()">
+            + Thả ảnh gốc hoặc bấm chọn
+            <input id="ds-file-input" type="file" accept="image/*" multiple hidden onchange="if(this.files?.length){handleDatasetFiles(this.files);this.value='';}" />
+          </div>
+          <div id="ds-triage-status" class="dim" style="font-size:11.5px;min-height:16px;margin-bottom:6px;"></div>
+
+          <div id="ds-triage-summary" class="triage-summary" style="display:none;"></div>
+
+          <div class="field">
+            <label for="ds-trigger">Từ khoá nhân vật <i class="tip" tabindex="0" data-tip="Gắn vào đầu mọi file .txt caption để train LoRA MOSS.">i</i></label>
+            <input id="ds-trigger" class="mono" type="text" readonly placeholder="Chưa chọn dataset" />
+          </div>
+
+          <div class="field">
+            <label>Gói góc chụp</label>
+            <div class="radio-group">
+              <label class="radio-row"><input type="radio" name="ds-pack" value="balanced_18" checked onchange="onPackChange()" /> <span>Cân bằng · 18 ảnh</span></label>
+              <label class="radio-row"><input type="radio" name="ds-pack" value="portrait_10" onchange="onPackChange()" /> <span>Cận mặt + Bán thân · 10 ảnh</span></label>
+              <label class="radio-row"><input type="radio" name="ds-pack" value="custom" onchange="onPackChange()" /> <span>Tự nhập prompt</span></label>
+            </div>
+            <textarea id="ds-custom-prompts" rows="3" style="display:none;margin-top:8px;" placeholder="Mỗi dòng 1 cảnh (vd: white shirt in sunlit cafe)"></textarea>
+          </div>
+
+          <details class="adv">
+            <summary>Nâng cao</summary>
+            <div class="grid-2">
+              <div class="field">
+                <label for="ds-steps">Steps <i class="tip" tabindex="0" data-tip="FLUX.2 Klein 9B distilled dùng tốt ở 4–8 steps. Bản base dùng 16–20.">i</i></label>
+                <input id="ds-steps" type="number" min="4" max="40" value="8" />
+              </div>
+              <div class="field">
+                <label for="ds-cfg">CFG</label>
+                <input id="ds-cfg" type="number" step="0.5" min="1" max="10" value="1.0" />
+              </div>
+            </div>
+            <button id="btn-ds-launch-pod" class="btn-sm" type="button" style="width:100%;" onclick="launchTemplate('tpl-dataset-klein9b')">Bật Pod Klein 9B</button>
+          </details>
+
+          <button id="btn-ds-gen" class="btn-primary btn-block" onclick="startOrCancelDatasetGen()">Sinh bộ ảnh</button>
+        </div>
+
+        <!-- Right Main Workspace -->
+        <div class="panel ds-main">
+          <div class="panel-head">
+            <span class="panel-title">Bộ Dataset <span id="ds-sel-count" class="dim" style="font-weight:400;"></span></span>
+            <div class="ds-filters">
+              <button class="ds-filter-pill active" data-f="all" onclick="setDsFilter('all')">Tất cả</button>
+              <button class="ds-filter-pill" data-f="source" onclick="setDsFilter('source')">Gốc</button>
+              <button class="ds-filter-pill" data-f="generated" onclick="setDsFilter('generated')">Sinh thêm</button>
+              <button id="ds-filter-flag" class="ds-filter-pill" data-f="flagged" style="display:none;" onclick="setDsFilter('flagged')">Ngoại lệ</button>
+            </div>
+          </div>
+
+          <div id="ds-gen-bar" class="ds-prog">
+            <div style="display:flex;justify-content:space-between;font-size:12px;">
+              <span id="ds-gen-label">Đang sinh...</span>
+              <span id="ds-gen-count" class="mono muted">0/0</span>
+            </div>
+            <div class="ds-prog-track"><div id="ds-gen-fill" class="ds-prog-fill"></div></div>
+          </div>
+
+          <div id="ds-anchors-wrap" class="ds-anchors-wrap">
+            <div style="font-size:11.5px;color:var(--muted);">
+              Ảnh mẫu (Anchor) <span id="ds-anchor-count" class="mono">0/3</span>
+              <i class="tip" tabindex="0" data-tip="Tối ưu 2–3 ảnh rõ mặt (chính diện + 3/4 + bán thân/toàn thân). Bấm ★ trên từng ảnh để đổi.">i</i>
+            </div>
+            <div id="ds-anchors" class="ds-anchors"></div>
+          </div>
+
+          <div id="ds-grid" class="ds-grid">
+            <div class="empty" style="grid-column:1/-1;">Thả ảnh gốc ở cột trái để tự lọc và chọn Anchor.</div>
+          </div>
+
+          <div class="ds-bottom">
+            <input id="ds-caption-input" type="text" placeholder="Bấm chọn 1 ảnh để xem / sửa caption..." disabled onkeydown="if(event.key==='Enter')saveFocusedCaption()" onblur="saveFocusedCaption()" />
+            <button id="btn-ds-save-cap" class="btn-sm" disabled onclick="saveFocusedCaption()">Lưu</button>
+            <button id="btn-ds-export" class="btn-primary btn-sm" style="white-space:nowrap;" onclick="exportAndGoTrain()">Chuyển sang Train →</button>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -762,8 +1128,8 @@
       </div>
     </section>
 
-    <!-- TAB 4: Templates (active Chặng 1) -->
-    <section id="view-templates" class="view active">
+    <!-- TAB 4: Templates -->
+    <section id="view-templates" class="view">
       <div class="subbar">
         <div class="subtabs" role="tablist">
           <button class="subtab active" data-subtab="tpl" onclick="switchSubtab('tpl')">Pod Templates</button>
@@ -1018,6 +1384,10 @@
     </div>
   </div>
 
+  <div id="lightbox" class="overlay" onclick="this.classList.remove('open')">
+    <img id="lightbox-img" alt="Preview" style="max-width:92vw;max-height:90vh;border-radius:10px;border:1px solid var(--border);" />
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <script>
@@ -1034,6 +1404,16 @@
       lastResolved: null,
       modalSelectedLoras: new Set(),
       pendingLaunchTemplateId: null,
+      datasets: [],
+      currentDatasetId: null,
+      currentDataset: null,
+      datasetImages: [],
+      datasetJob: null,
+      dsFilter: "all",
+      focusedImageId: null,
+      dsPollTimer: null,
+      faceLandmarker: null,
+      faceLandmarkerFailed: false,
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1090,6 +1470,7 @@
       document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
       document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
       closeAllMenus();
+      if (name === "dataset" && state.datasets.length === 0) loadDatasets();
     }
     function switchSubtab(name) {
       document.querySelectorAll(".subtab").forEach((b) => b.classList.toggle("active", b.dataset.subtab === name));
@@ -1894,13 +2275,615 @@
       } catch (e) { showToast(e.message, true); }
     }
 
+    // --- TAB 1: Dataset & Offline Browser Auto-Triage ---
+    const FLAG_LABELS = { blur: "Mờ", small: "Nhỏ", dup: "Trùng" };
+    const ANGLE_LABELS = { front: "Chính diện", three_quarter: "3/4", profile: "Nghiêng" };
+    const SHOT_LABELS = { closeup: "Cận mặt", medium: "Bán thân", full: "Toàn thân" };
+
+    function openLightbox(url) {
+      $("lightbox-img").src = url;
+      $("lightbox").classList.add("open");
+    }
+
+    function toggleNewDatasetBox(forceOpen = null) {
+      const box = $("ds-new-box");
+      const open = forceOpen !== null ? forceOpen : box.style.display !== "block";
+      box.style.display = open ? "block" : "none";
+      if (open) $("ds-new-name").focus();
+    }
+
+    function onPackChange() {
+      const val = document.querySelector('input[name="ds-pack"]:checked')?.value || "balanced_18";
+      $("ds-custom-prompts").style.display = val === "custom" ? "block" : "none";
+    }
+
+    function setDsFilter(f) {
+      state.dsFilter = f;
+      document.querySelectorAll(".ds-filter-pill").forEach((b) => b.classList.toggle("active", b.dataset.f === f));
+      renderDatasetGrid();
+    }
+
+    async function loadDatasets() {
+      try {
+        state.datasets = await api("/api/datasets");
+        const sel = $("ds-select");
+        if (!state.datasets.length) {
+          sel.innerHTML = `<option value="">Chưa có dataset</option>`;
+          state.currentDatasetId = null;
+          state.currentDataset = null;
+          state.datasetImages = [];
+          state.datasetJob = null;
+          renderDatasetView();
+          return;
+        }
+        sel.innerHTML = state.datasets.map((d) =>
+          `<option value="${esc(d.id)}">${esc(d.name)} · ${d.selected_count}</option>`
+        ).join("");
+        const pick = state.datasets.some((d) => d.id === state.currentDatasetId)
+          ? state.currentDatasetId
+          : state.datasets[0].id;
+        sel.value = pick;
+        await selectDataset(pick);
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function selectDataset(id) {
+      stopDsPolling();
+      if (!id) {
+        state.currentDatasetId = null;
+        state.currentDataset = null;
+        state.datasetImages = [];
+        state.datasetJob = null;
+        renderDatasetView();
+        return;
+      }
+      state.currentDatasetId = id;
+      $("ds-select").value = id;
+      try {
+        const res = await api(`/api/datasets/${encodeURIComponent(id)}`);
+        state.currentDataset = res.dataset;
+        state.datasetImages = res.images || [];
+        state.datasetJob = res.job || null;
+        if (!state.datasetImages.some((im) => im.id === state.focusedImageId)) {
+          state.focusedImageId = state.datasetImages[0]?.id || null;
+        }
+        renderDatasetView();
+        if (state.datasetJob && ["running", "cancelling"].includes(state.datasetJob.status)) {
+          startDsPolling();
+        }
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function createNewDataset() {
+      const name = $("ds-new-name").value.trim();
+      const trigger = $("ds-new-trigger").value.trim();
+      if (!name || !trigger) return showToast("Nhập tên và từ khoá nhân vật.", true);
+      try {
+        const created = await api("/api/datasets", {
+          method: "POST",
+          body: JSON.stringify({ name, trigger_word: trigger }),
+        });
+        $("ds-new-name").value = "";
+        $("ds-new-trigger").value = "";
+        toggleNewDatasetBox(false);
+        state.currentDatasetId = created.id;
+        await loadDatasets();
+        showToast(`Đã tạo dataset "${created.name}".`);
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function deleteCurrentDataset() {
+      if (!state.currentDataset) return;
+      if (!confirm(`Xóa toàn bộ dataset "${state.currentDataset.name}"?`)) return;
+      try {
+        await api(`/api/datasets/${encodeURIComponent(state.currentDataset.id)}`, { method: "DELETE" });
+        state.currentDatasetId = null;
+        await loadDatasets();
+        showToast("Đã xóa dataset.");
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    function renderDatasetView() {
+      const ds = state.currentDataset;
+      $("ds-trigger").value = ds ? ds.trigger_word : "";
+      $("btn-ds-del").disabled = !ds;
+      $("btn-ds-export").disabled = !ds || !state.datasetImages.some((im) => im.is_selected);
+      $("btn-ds-launch-pod").style.display = state.activePodId ? "none" : "inline-block";
+
+      // Triage summary from source images
+      const sources = state.datasetImages.filter((im) => im.kind === "source");
+      const sumBox = $("ds-triage-summary");
+      if (sources.length) {
+        const front = sources.filter((i) => i.angle_tag === "front").length;
+        const tq = sources.filter((i) => i.angle_tag === "three_quarter").length;
+        const prof = sources.filter((i) => i.angle_tag === "profile").length;
+        const full = sources.filter((i) => i.shot_type === "full").length;
+        const errN = sources.filter((i) => (i.flags || []).length > 0).length;
+        sumBox.style.display = "grid";
+        sumBox.innerHTML = `
+          <span>Chính diện: <strong>${front}</strong></span>
+          <span>3/4: <strong>${tq}</strong></span>
+          <span>Nghiêng: <strong>${prof}</strong></span>
+          <span>Toàn thân: <strong>${full}</strong></span>
+          ${errN ? `<span class="err-stat" style="grid-column:1/-1;">Cần xem lại: <strong>${errN}</strong></span>` : ""}
+        `;
+      } else {
+        sumBox.style.display = "none";
+      }
+
+      // Generation progress bar
+      const job = state.datasetJob;
+      const running = job && ["running", "cancelling"].includes(job.status);
+      $("ds-gen-bar").style.display = running ? "block" : "none";
+      $("btn-ds-gen").textContent = running ? "Dừng sinh" : "Sinh bộ ảnh";
+      $("btn-ds-gen").className = running ? "btn-danger-ghost btn-block" : "btn-primary btn-block";
+      if (running) {
+        const pct = job.total ? Math.round((job.completed / job.total) * 100) : 0;
+        $("ds-gen-label").textContent = job.current_label || "Đang sinh...";
+        $("ds-gen-count").textContent = `${job.completed}/${job.total}`;
+        $("ds-gen-fill").style.width = `${pct}%`;
+      }
+
+      // Anchor strip
+      const anchors = state.datasetImages.filter((im) => im.is_anchor);
+      $("ds-anchors-wrap").style.display = state.datasetImages.length ? "block" : "none";
+      $("ds-anchor-count").textContent = `${anchors.length}/3`;
+      $("ds-anchors").innerHTML = anchors.length
+        ? anchors.map((a) => `
+            <div class="ds-anchor-chip" title="${esc(a.shot_label)}" onclick="focusDatasetImage(${a.id})">
+              <img src="${esc(a.url)}" alt="${esc(a.shot_label)}" />
+              <button class="ds-anchor-rm" aria-label="Bỏ Anchor" onclick="event.stopPropagation();toggleImageAnchor(${a.id})">×</button>
+            </div>`).join("")
+        : `<span class="dim" style="font-size:12px;">Bấm ★ trên ảnh gốc để chọn làm mẫu.</span>`;
+
+      renderDatasetGrid();
+      syncCaptionBar();
+    }
+
+    function renderDatasetGrid() {
+      const selCount = state.datasetImages.filter((im) => im.is_selected).length;
+      const flagCount = state.datasetImages.filter((im) => (im.flags || []).length > 0).length;
+      $("ds-sel-count").textContent = state.datasetImages.length ? `· ${selCount}/${state.datasetImages.length}` : "";
+      const flagBtn = $("ds-filter-flag");
+      if (flagCount > 0) {
+        flagBtn.style.display = "inline-flex";
+        flagBtn.textContent = `Ngoại lệ · ${flagCount}`;
+      } else {
+        flagBtn.style.display = "none";
+        if (state.dsFilter === "flagged") state.dsFilter = "all";
+      }
+
+      let list = state.datasetImages;
+      if (state.dsFilter === "source") list = list.filter((i) => i.kind === "source");
+      else if (state.dsFilter === "generated") list = list.filter((i) => i.kind === "generated");
+      else if (state.dsFilter === "flagged") list = list.filter((i) => (i.flags || []).length > 0);
+
+      const grid = $("ds-grid");
+      if (!list.length) {
+        grid.innerHTML = `<div class="empty" style="grid-column:1/-1;">${state.datasetImages.length ? "Không có ảnh khớp bộ lọc." : "Thả ảnh gốc ở cột trái để tự lọc và chọn Anchor."}</div>`;
+        return;
+      }
+      grid.innerHTML = list.map((im) => {
+        const cls = ["ds-card"];
+        if (im.id === state.focusedImageId) cls.push("focused");
+        if (!im.is_selected) cls.push("dropped");
+        const flagHtml = (im.flags || []).length
+          ? `<span class="flag err" style="padding:0 5px;font-size:10px;background:rgba(12,15,21,0.85);">! ${esc(FLAG_LABELS[im.flags[0]] || im.flags[0])}</span>`
+          : "";
+        const label = im.shot_label || ANGLE_LABELS[im.angle_tag] || SHOT_LABELS[im.shot_type] || im.kind;
+        return `
+          <div class="${cls.join(" ")}" onclick="focusDatasetImage(${im.id})" ondblclick="openLightbox('${esc(im.url)}')">
+            <img src="${esc(im.url)}" alt="${esc(label)}" loading="lazy" />
+            ${im.is_anchor ? `<span class="ds-card-anchor-dot">★</span>` : ""}
+            <div class="ds-card-acts">
+              <button class="ds-act-btn ${im.is_selected ? "ok" : ""}" title="${im.is_selected ? "Bỏ chọn" : "Giữ ảnh"}" onclick="event.stopPropagation();toggleImageSelected(${im.id})">✓</button>
+              <button class="ds-act-btn ${im.is_anchor ? "on" : ""}" title="Đặt/bỏ Anchor" onclick="event.stopPropagation();toggleImageAnchor(${im.id})">★</button>
+              ${im.kind === "generated" ? `<button class="ds-act-btn" title="Tạo lại" onclick="event.stopPropagation();regenerateDatasetImageItem(${im.id})">↻</button>` : ""}
+              <button class="ds-act-btn del" title="Xóa ảnh" onclick="event.stopPropagation();deleteDatasetImageItem(${im.id})">×</button>
+            </div>
+            <div class="ds-card-foot">
+              <span class="ds-card-label">${esc(label)}</span>
+              ${flagHtml}
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    function syncCaptionBar() {
+      const im = state.datasetImages.find((i) => i.id === state.focusedImageId);
+      const inp = $("ds-caption-input");
+      const btn = $("btn-ds-save-cap");
+      if (!im) {
+        inp.value = "";
+        inp.disabled = true;
+        btn.disabled = true;
+        return;
+      }
+      inp.disabled = false;
+      btn.disabled = false;
+      inp.value = im.caption || "";
+    }
+
+    function focusDatasetImage(id) {
+      state.focusedImageId = id;
+      renderDatasetGrid();
+      syncCaptionBar();
+    }
+
+    async function saveFocusedCaption() {
+      if (!state.currentDatasetId || !state.focusedImageId) return;
+      const im = state.datasetImages.find((i) => i.id === state.focusedImageId);
+      const next = $("ds-caption-input").value.trim();
+      if (!im || next === (im.caption || "").trim()) return;
+      try {
+        const updated = await api(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}/images/${im.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ caption: next }),
+        });
+        Object.assign(im, updated);
+        showToast("Đã lưu caption (.txt).");
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function toggleImageSelected(id) {
+      const im = state.datasetImages.find((i) => i.id === id);
+      if (!im || !state.currentDatasetId) return;
+      try {
+        const updated = await api(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}/images/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ is_selected: !im.is_selected }),
+        });
+        Object.assign(im, updated);
+        renderDatasetView();
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function toggleImageAnchor(id) {
+      const im = state.datasetImages.find((i) => i.id === id);
+      if (!im || !state.currentDatasetId) return;
+      const next = !im.is_anchor;
+      const curCount = state.datasetImages.filter((x) => x.is_anchor).length;
+      if (next && curCount >= 4) return showToast("Tối đa 4 ảnh Anchor.", true);
+      try {
+        const updated = await api(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}/images/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ is_anchor: next }),
+        });
+        Object.assign(im, updated);
+        renderDatasetView();
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function deleteDatasetImageItem(id) {
+      if (!state.currentDatasetId || !confirm("Xóa ảnh này khỏi dataset?")) return;
+      try {
+        await api(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}/images/${id}`, { method: "DELETE" });
+        state.datasetImages = state.datasetImages.filter((i) => i.id !== id);
+        if (state.focusedImageId === id) state.focusedImageId = state.datasetImages[0]?.id || null;
+        renderDatasetView();
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function regenerateDatasetImageItem(id) {
+      if (!state.currentDatasetId) return;
+      const steps = Number($("ds-steps").value || 8);
+      const cfg = Number($("ds-cfg").value || 1.0);
+      showToast("Đang tạo lại ảnh...");
+      try {
+        const updated = await api(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}/images/${id}/regenerate?steps=${steps}&cfg=${cfg}`, { method: "POST" });
+        const im = state.datasetImages.find((i) => i.id === id);
+        if (im) Object.assign(im, updated, { url: updated.url + "?t=" + Date.now() });
+        renderDatasetView();
+        showToast("Đã tạo lại ảnh.");
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    // Offline Browser Auto-Triage (Canvas quality + lazy MediaPipe FaceLandmarker)
+    async function loadFaceLandmarker() {
+      if (state.faceLandmarker) return state.faceLandmarker;
+      if (state.faceLandmarkerFailed) return null;
+      try {
+        const vision = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14");
+        const fileset = await vision.FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+        );
+        state.faceLandmarker = await vision.FaceLandmarker.createFromOptions(fileset, {
+          baseOptions: {
+            modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+          },
+          runningMode: "IMAGE",
+          numFaces: 1,
+          outputFacialTransformationMatrixes: true,
+        });
+        return state.faceLandmarker;
+      } catch {
+        state.faceLandmarkerFailed = true;
+        return null;
+      }
+    }
+
+    function computeBlurAndDhash(img) {
+      // Laplacian variance on 256px max edge
+      const scale = Math.min(1, 256 / Math.max(img.naturalWidth, img.naturalHeight, 1));
+      const w = Math.max(16, Math.round(img.naturalWidth * scale));
+      const h = Math.max(16, Math.round(img.naturalHeight * scale));
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      const ctx = c.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, w, h);
+      const data = ctx.getImageData(0, 0, w, h).data;
+      const gray = new Float32Array(w * h);
+      for (let i = 0; i < w * h; i++) {
+        gray[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
+      }
+      let sum = 0, sumSq = 0, cnt = 0;
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const i = y * w + x;
+          const lap = gray[i - 1] + gray[i + 1] + gray[i - w] + gray[i + w] - 4 * gray[i];
+          sum += lap;
+          sumSq += lap * lap;
+          cnt++;
+        }
+      }
+      const mean = cnt ? sum / cnt : 0;
+      const blur = cnt ? Math.max(0, sumSq / cnt - mean * mean) : 0;
+
+      // 64-bit dHash on 9x8 grayscale
+      const hc = document.createElement("canvas");
+      hc.width = 9; hc.height = 8;
+      const hctx = hc.getContext("2d", { willReadFrequently: true });
+      hctx.drawImage(img, 0, 0, 9, 8);
+      const hd = hctx.getImageData(0, 0, 9, 8).data;
+      let bits = "";
+      for (let y = 0; y < 8; y++) {
+        for (let x = 0; x < 8; x++) {
+          const a = (y * 9 + x) * 4;
+          const b = (y * 9 + x + 1) * 4;
+          const ga = 0.299 * hd[a] + 0.587 * hd[a + 1] + 0.114 * hd[a + 2];
+          const gb = 0.299 * hd[b] + 0.587 * hd[b + 1] + 0.114 * hd[b + 2];
+          bits += ga < gb ? "1" : "0";
+        }
+      }
+      return { blur: Math.round(blur * 10) / 10, dhash: bits };
+    }
+
+    function hammingDist(a, b) {
+      let d = 0;
+      for (let i = 0; i < a.length && i < b.length; i++) if (a[i] !== b[i]) d++;
+      return d;
+    }
+
+    function detectFacePose(landmarker, img) {
+      if (!landmarker) return { angle_tag: "front", shot_type: "medium" };
+      try {
+        const res = landmarker.detect(img);
+        const lm = res?.faceLandmarks?.[0];
+        if (!lm || !lm.length) return { angle_tag: "", shot_type: "full" };
+        let minY = 1, maxY = 0;
+        for (const p of lm) {
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+        const hRatio = Math.max(0, maxY - minY);
+        const shot_type = hRatio >= 0.35 ? "closeup" : (hRatio >= 0.16 ? "medium" : "full");
+
+        let yawDeg = 0;
+        const mat = res?.facialTransformationMatrixes?.[0]?.data;
+        if (mat && mat.length >= 16) {
+          yawDeg = Math.abs(Math.atan2(mat[8], mat[10]) * (180 / Math.PI));
+        } else if (lm[1] && lm[234] && lm[454]) {
+          const left = Math.abs(lm[1].x - lm[234].x);
+          const right = Math.abs(lm[454].x - lm[1].x);
+          const ratio = Math.min(left, right) / Math.max(left, right, 0.001);
+          yawDeg = ratio < 0.35 ? 55 : (ratio < 0.68 ? 28 : 5);
+        }
+        const angle_tag = yawDeg < 15 ? "front" : (yawDeg < 45 ? "three_quarter" : "profile");
+        return { angle_tag, shot_type };
+      } catch {
+        return { angle_tag: "front", shot_type: "medium" };
+      }
+    }
+
+    function loadImageElement(file) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+        img.onerror = (e) => { URL.revokeObjectURL(url); reject(e); };
+        img.src = url;
+      });
+    }
+
+    async function handleDatasetFiles(fileList) {
+      const files = Array.from(fileList || []).filter((f) => f.type.startsWith("image/"));
+      if (!files.length) return;
+      if (!state.currentDatasetId) {
+        try {
+          const created = await api("/api/datasets", {
+            method: "POST",
+            body: JSON.stringify({ name: "Dataset mới", trigger_word: "ohwx_char" }),
+          });
+          state.currentDatasetId = created.id;
+        } catch (e) { return showToast(e.message, true); }
+      }
+
+      const statusEl = $("ds-triage-status");
+      statusEl.textContent = `Đang phân loại ${files.length} ảnh...`;
+      const landmarker = await loadFaceLandmarker();
+
+      const metas = [];
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        try {
+          const img = await loadImageElement(f);
+          const { blur, dhash } = computeBlurAndDhash(img);
+          const pose = detectFacePose(landmarker, img);
+          const flags = [];
+          if (Math.min(img.naturalWidth, img.naturalHeight) < 512) flags.push("small");
+          if (blur < 60) flags.push("blur");
+          metas.push({
+            idx: i,
+            width: img.naturalWidth,
+            height: img.naturalHeight,
+            blur_score: blur,
+            dhash,
+            angle_tag: pose.angle_tag,
+            shot_type: pose.shot_type,
+            shot_label: ANGLE_LABELS[pose.angle_tag] || SHOT_LABELS[pose.shot_type] || "Ảnh gốc",
+            flags,
+            is_anchor: false,
+            is_selected: flags.length === 0,
+          });
+        } catch {
+          metas.push({ idx: i, flags: [], is_anchor: false, is_selected: true, shot_label: "Ảnh gốc" });
+        }
+      }
+
+      // Pairwise duplicate detection keeping sharper photo
+      for (let i = 0; i < metas.length; i++) {
+        if (!metas[i].dhash) continue;
+        for (let j = i + 1; j < metas.length; j++) {
+          if (!metas[j].dhash) continue;
+          if (hammingDist(metas[i].dhash, metas[j].dhash) <= 6) {
+            const drop = (metas[i].blur_score || 0) >= (metas[j].blur_score || 0) ? j : i;
+            if (!metas[drop].flags.includes("dup")) metas[drop].flags.push("dup");
+            metas[drop].is_selected = false;
+          }
+        }
+      }
+
+      // Auto-pick up to 3 Anchor images if dataset currently has none
+      const existingAnchors = state.datasetImages.filter((im) => im.is_anchor).length;
+      if (existingAnchors === 0) {
+        const clean = metas.filter((m) => !m.flags.length).sort((a, b) => (b.blur_score || 0) - (a.blur_score || 0));
+        const chosen = [];
+        const pick = (pred) => {
+          const hit = clean.find((m) => !chosen.includes(m) && pred(m));
+          if (hit) chosen.push(hit);
+        };
+        pick((m) => m.angle_tag === "front");
+        pick((m) => m.angle_tag === "three_quarter" || m.angle_tag === "profile");
+        pick((m) => m.shot_type === "medium" || m.shot_type === "full");
+        while (chosen.length < 3 && chosen.length < clean.length) {
+          pick(() => true);
+        }
+        chosen.forEach((m) => { m.is_anchor = true; m.is_selected = true; });
+      }
+
+      statusEl.textContent = `Đang tải lên ${files.length} ảnh...`;
+      const fd = new FormData();
+      files.forEach((f) => fd.append("files", f));
+      fd.append("metadata_json", JSON.stringify(metas.map(({ dhash, idx, ...rest }) => rest)));
+      try {
+        const resp = await fetch(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}/upload`, {
+          method: "POST",
+          body: fd,
+        });
+        if (!resp.ok) throw new Error(`Upload lỗi (HTTP ${resp.status})`);
+        statusEl.textContent = "";
+        await loadDatasets();
+        showToast(`Đã thêm & phân loại ${files.length} ảnh.`);
+      } catch (e) {
+        statusEl.textContent = "";
+        showToast(e.message, true);
+      }
+    }
+
+    // Wire drag-and-drop on dropzone
+    (function wireDropzone() {
+      const dz = $("ds-dropzone");
+      if (!dz) return;
+      ["dragenter", "dragover"].forEach((ev) => dz.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dz.classList.add("dragover");
+      }));
+      ["dragleave", "drop"].forEach((ev) => dz.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dz.classList.remove("dragover");
+      }));
+      dz.addEventListener("drop", (e) => {
+        if (e.dataTransfer?.files?.length) handleDatasetFiles(e.dataTransfer.files);
+      });
+    })();
+
+    // Dataset Generation Polling
+    function startDsPolling() {
+      stopDsPolling();
+      state.dsPollTimer = setInterval(pollDatasetJob, 2500);
+    }
+    function stopDsPolling() {
+      if (state.dsPollTimer) { clearInterval(state.dsPollTimer); state.dsPollTimer = null; }
+    }
+    async function pollDatasetJob() {
+      if (!state.currentDatasetId) return stopDsPolling();
+      try {
+        const res = await api(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}`);
+        state.currentDataset = res.dataset;
+        state.datasetImages = res.images || [];
+        state.datasetJob = res.job || null;
+        renderDatasetView();
+        if (!state.datasetJob || !["running", "cancelling"].includes(state.datasetJob.status)) {
+          stopDsPolling();
+          if (state.datasetJob?.status === "done") showToast("Đã sinh xong bộ ảnh.");
+          else if (state.datasetJob?.status === "done_with_errors") showToast(`Sinh xong (có ${state.datasetJob.errors.length} lỗi).`, true);
+          else if (state.datasetJob?.status === "failed") showToast(state.datasetJob.current_label || "Sinh ảnh thất bại.", true);
+        }
+      } catch {
+        stopDsPolling();
+      }
+    }
+
+    async function startOrCancelDatasetGen() {
+      if (!state.currentDatasetId) return showToast("Tạo hoặc chọn dataset trước.", true);
+      const running = state.datasetJob && ["running", "cancelling"].includes(state.datasetJob.status);
+      if (running) {
+        await api(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}/generate/cancel`, { method: "POST" });
+        showToast("Đang dừng sinh ảnh...");
+        return;
+      }
+      const pack = document.querySelector('input[name="ds-pack"]:checked')?.value || "balanced_18";
+      const customPrompts = pack === "custom"
+        ? $("ds-custom-prompts").value.split("\n").map((s) => s.trim()).filter(Boolean)
+        : [];
+      const payload = {
+        pack_id: pack === "custom" ? "balanced_18" : pack,
+        custom_prompts: customPrompts,
+        pod_id: state.activePodId || null,
+        steps: Number($("ds-steps").value || 8),
+        cfg: Number($("ds-cfg").value || 1.0),
+      };
+      try {
+        state.datasetJob = await api(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}/generate`, {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        renderDatasetView();
+        startDsPolling();
+        showToast("Đang sinh bộ ảnh trên Pod...");
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function exportAndGoTrain() {
+      if (!state.currentDatasetId) return;
+      try {
+        const res = await api(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}/prepare-export`, { method: "POST" });
+        showToast(`Đã chuẩn bị ${res.image_count} ảnh + .txt cho Train LoRA.`);
+        switchTab("train");
+      } catch (e) { showToast(e.message, true); }
+    }
+
     // Init
     (async function init() {
       try {
         await loadHealth();
         await Promise.all([loadGpus(), loadPresets(), loadLoras()]);
         await loadTemplates();
-        await loadAllPods();
+        await Promise.all([loadAllPods(), loadDatasets()]);
       } catch (e) {
         showToast("Lỗi khởi tạo: " + e.message, true);
       }

@@ -245,3 +245,62 @@ class HealthResponse(BaseModel):
     auto_stop_minutes: int
     idle_terminate_minutes: int
     active_pods_count: int
+
+
+class DatasetCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    trigger_word: str = Field(min_length=1, max_length=48)
+    id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9\-_]{1,63}$")
+
+
+class DatasetImageOut(BaseModel):
+    id: int
+    dataset_id: str
+    filename: str
+    url: str
+    kind: Literal["source", "generated"]
+    shot_label: str = ""
+    angle_tag: str = ""
+    shot_type: str = ""
+    blur_score: float | None = None
+    width: int | None = None
+    height: int | None = None
+    flags: list[str] = Field(default_factory=list)
+    is_anchor: bool = False
+    is_selected: bool = True
+    caption: str = ""
+    prompt: str = ""
+    seed: int | None = None
+    created_at: str
+
+
+class DatasetImagePatchRequest(BaseModel):
+    is_anchor: bool | None = None
+    is_selected: bool | None = None
+    caption: str | None = None
+    shot_label: str | None = None
+    angle_tag: str | None = None
+    shot_type: str | None = None
+    flags: list[str] | None = None
+
+
+class DatasetOut(BaseModel):
+    id: str
+    name: str
+    trigger_word: str
+    pack_id: str = "balanced_18"
+    source_count: int = 0
+    generated_count: int = 0
+    selected_count: int = 0
+    anchor_count: int = 0
+    flagged_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class DatasetGenerateRequest(BaseModel):
+    pack_id: str = "balanced_18"
+    custom_prompts: list[str] = Field(default_factory=list)
+    pod_id: str | None = None
+    steps: int = Field(default=8, ge=4, le=40)
+    cfg: float = Field(default=1.0, ge=1.0, le=10.0)

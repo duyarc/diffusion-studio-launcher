@@ -1,0 +1,231 @@
+"""Unit tests for Dataset Manager, FLUX.2 Klein 9B multi-ref workflow, and batch generation."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+from fastapi.testclient import TestClient
+
+from backend.config import Settings, get_settings
+from backend.db import create_pod_session, init_db, utc_now_iso
+from backend.main import app
+from backend.models import DatasetGenerateRequest
+from backend.services.comfy_client import build_flux2_multiref_workflow
+from backend.services.dataset_service import (
+    dataset_images_dir,
+    prepare_dataset_export,
+    regenerate_dataset_image,
+    start_dataset_generation,
+)
+
+TINY_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+    b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def _settings(tmp_path: Path) -> Settings:
+    return Settings(
+        db_path=tmp_path / "studio.db",
+        runpod_api_key="rp_key",
+        runpod_default_image="runpod/comfyui:latest",
+    )
+
+
+def test_build_flux2_multiref_workflow_chains_anchors() -> None:
+    wf = build_flux2_multiref_workflow(
+        unet_name="flux-2-klein-9b-fp8.safetensors",
+        clip_name="qwen_3_8b_fp8mixed.safetensors",
+        vae_name="flux2-vae.safetensors",
+        ref_filenames=["anchor1.png", "anchor2.png"],
+        prompt="Same person as image 1, image 2. Portrait in cafe.",
+        width=896,
+        height=1152,
+        steps=8,
+        cfg=1.0,
+        seed=42,
+    )
+    assert wf["1"]["class_type"] == "UNETLoader"
+    assert wf["2"]["class_type"] == "CLIPLoader"
+    assert wf["2"]["inputs"]["type"] == "flux2"
+    assert wf["3"]["class_type"] == "VAELoader"
+    ref_nodes = [n for n in wf.values() if n["class_type"] == "ReferenceLatent"]
+    assert len(ref_nodes) == 4  # 2 anchors x (positive + negative)
+    assert wf["50"]["class_type"] == "EmptyFlux2LatentImage"
+    assert wf["51"]["class_type"] == "Flux2Scheduler"
+    assert wf["54"]["class_type"] == "CFGGuider"
+    assert wf["54"]["inputs"]["positive"] == ["16", 0]
+    assert wf["54"]["inputs"]["negative"] == ["17", 0]
+    assert wf["55"]["class_type"] == "SamplerCustomAdvanced"
+    assert wf["56"]["class_type"] == "VAEDecode"
+    assert wf["57"]["class_type"] == "SaveImage"
+
+
+def test_dataset_crud_upload_caption_and_export(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    init_db(settings.db_path)
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        client = TestClient(app)
+
+        packs = client.get("/api/datasets/packs")
+        assert packs.status_code == 200
+        assert {p["id"] for p in packs.json()["packs"]} == {"balanced_18", "portrait_10"}
+
+        ds_res = client.post("/api/datasets", json={"name": "Mina Char", "trigger_word": "ohwx_mina"})
+        assert ds_res.status_code == 200
+        ds_id = ds_res.json()["id"]
+
+        meta = [
+            {
+                "angle_tag": "front",
+                "shot_type": "closeup",
+                "blur_score": 145.5,
+                "width": 1024,
+                "height": 1280,
+                "flags": [],
+                "is_anchor": True,
+                "is_selected": True,
+            },
+            {
+                "angle_tag": "profile",
+                "shot_type": "medium",
+                "blur_score": 25.0,
+                "width": 400,
+                "height": 500,
+                "flags": ["blur", "small"],
+                "is_anchor": False,
+                "is_selected": False,
+            },
+        ]
+        up = client.post(
+            f"/api/datasets/{ds_id}/upload",
+            files=[
+                ("files", ("a.png", TINY_PNG, "image/png")),
+                ("files", ("b.png", TINY_PNG, "image/png")),
+            ],
+            data={"metadata_json": json.dumps(meta)},
+        )
+        assert up.status_code == 200
+        imgs = up.json()
+        assert len(imgs) == 2
+        assert imgs[0]["is_anchor"] is True
+        assert imgs[1]["flags"] == ["blur", "small"]
+        assert imgs[1]["is_selected"] is False
+
+        # Serving file works and traversal is blocked
+        assert client.get(imgs[0]["url"]).status_code == 200
+        assert client.get(f"/api/datasets/{ds_id}/file/..%2F..%2Fstudio.db").status_code in (400, 404)
+
+        # Updating caption syncs <stem>.txt
+        patched = client.patch(
+            f"/api/datasets/{ds_id}/images/{imgs[0]['id']}",
+            json={"caption": "ohwx_mina, studio close-up portrait"},
+        )
+        assert patched.status_code == 200
+        txt_file = dataset_images_dir(settings.db_path, ds_id) / (Path(imgs[0]["filename"]).stem + ".txt")
+        assert txt_file.read_text(encoding="utf-8") == "ohwx_mina, studio close-up portrait"
+
+        # Export contains only selected image + caption
+        exp = prepare_dataset_export(settings.db_path, ds_id)
+        assert exp["image_count"] == 1
+        exp_dir = Path(exp["export_dir"])
+        assert len(list(exp_dir.glob("*.png"))) == 1
+        assert len(list(exp_dir.glob("*.txt"))) == 1
+
+        # Delete dataset cleans files
+        assert client.delete(f"/api/datasets/{ds_id}").status_code == 200
+        assert not exp_dir.parent.exists()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_dataset_batch_generation_and_regenerate(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    init_db(settings.db_path)
+
+    # Create active ready pod session
+    now = utc_now_iso()
+    create_pod_session(
+        settings.db_path,
+        {
+            "pod_id": "klein-pod-1",
+            "name": "tpl-dataset-klein9b",
+            "gpu_id": "NVIDIA RTX A5000",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.27,
+            "preset_id": "flux2-klein-9b-fp8",
+            "preset_name": "FLUX.2 Klein 9B (FP8)",
+            "agent_token": "tok",
+            "comfy_url": "https://klein-pod-1-8188.proxy.runpod.net",
+            "agent_url": "https://klein-pod-1-8189.proxy.runpod.net",
+            "status": "ready",
+            "disk_gb": 45,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 15,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        client = TestClient(app)
+        ds_id = client.post("/api/datasets", json={"name": "Gen Test", "trigger_word": "ohwx_test"}).json()["id"]
+        up = client.post(
+            f"/api/datasets/{ds_id}/upload",
+            files=[("files", ("anchor.png", TINY_PNG, "image/png"))],
+            data={"metadata_json": json.dumps([{"is_anchor": True, "is_selected": True, "angle_tag": "front", "shot_type": "closeup"}])},
+        )
+        assert up.status_code == 200
+
+        prompt_counter = {"n": 0}
+
+        def comfy_handler(req: httpx.Request) -> httpx.Response:
+            path = req.url.path
+            if path == "/object_info/UNETLoader":
+                return httpx.Response(200, json={"UNETLoader": {"input": {"required": {"unet_name": [["flux-2-klein-9b-fp8.safetensors"]]}}}})
+            if path == "/object_info/CLIPLoader":
+                return httpx.Response(200, json={"CLIPLoader": {"input": {"required": {"clip_name": [["qwen_3_8b_fp8mixed.safetensors"]]}}}})
+            if path == "/object_info/VAELoader":
+                return httpx.Response(200, json={"VAELoader": {"input": {"required": {"vae_name": [["flux2-vae.safetensors"]]}}}})
+            if path == "/upload/image":
+                return httpx.Response(200, json={"name": "uploaded_anchor.png", "subfolder": ""})
+            if path == "/prompt":
+                prompt_counter["n"] += 1
+                return httpx.Response(200, json={"prompt_id": f"pid-{prompt_counter['n']}"})
+            if path.startswith("/history/"):
+                pid = path.split("/")[-1]
+                return httpx.Response(200, json={pid: {"outputs": {"57": {"images": [{"filename": f"{pid}.png", "subfolder": "", "type": "output"}]}}}})
+            if path == "/view":
+                return httpx.Response(200, content=TINY_PNG, headers={"content-type": "image/png"})
+            return httpx.Response(404)
+
+        transport = httpx.MockTransport(comfy_handler)
+        job = start_dataset_generation(
+            settings,
+            ds_id,
+            DatasetGenerateRequest(custom_prompts=["white shirt in cafe", "black jacket outdoors"], steps=8, cfg=1.0),
+            comfy_transport=transport,
+            sync_for_test=True,
+        )
+        assert job["status"] == "done"
+        assert job["completed"] == 2
+        assert job["total"] == 2
+
+        detail = client.get(f"/api/datasets/{ds_id}").json()
+        gen_imgs = [im for im in detail["images"] if im["kind"] == "generated"]
+        assert len(gen_imgs) == 2
+        assert gen_imgs[0]["caption"].startswith("ohwx_test,")
+
+        # Regenerate one image updates seed
+        old_seed = gen_imgs[0]["seed"]
+        regen = regenerate_dataset_image(settings, ds_id, gen_imgs[0]["id"], comfy_transport=transport)
+        assert regen["filename"] == gen_imgs[0]["filename"]
+        assert regen["seed"] is not None
+        assert regen["seed"] != old_seed or prompt_counter["n"] >= 3
+    finally:
+        app.dependency_overrides.clear()

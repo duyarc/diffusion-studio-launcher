@@ -484,6 +484,36 @@ def init_db(db_path: Path) -> None:
                 is_builtin INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS datasets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                trigger_word TEXT NOT NULL,
+                pack_id TEXT NOT NULL DEFAULT 'balanced_18',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS dataset_images (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dataset_id TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'source',
+                shot_label TEXT NOT NULL DEFAULT '',
+                angle_tag TEXT NOT NULL DEFAULT '',
+                shot_type TEXT NOT NULL DEFAULT '',
+                blur_score REAL,
+                width INTEGER,
+                height INTEGER,
+                flags_json TEXT NOT NULL DEFAULT '[]',
+                is_anchor INTEGER NOT NULL DEFAULT 0,
+                is_selected INTEGER NOT NULL DEFAULT 1,
+                caption TEXT NOT NULL DEFAULT '',
+                prompt TEXT NOT NULL DEFAULT '',
+                seed INTEGER,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(dataset_id) REFERENCES datasets(id) ON DELETE CASCADE
+            );
             """
         )
         now = utc_now_iso()
@@ -952,5 +982,180 @@ def upsert_pod_template(db_path: Path, data: dict[str, Any]) -> dict[str, Any]:
 def delete_pod_template(db_path: Path, template_id: str) -> bool:
     with _connect(db_path) as conn:
         cur = conn.execute("DELETE FROM pod_templates WHERE id = ? AND is_builtin = 0", (template_id,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def _row_to_dataset_image(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "dataset_id": row["dataset_id"],
+        "filename": row["filename"],
+        "kind": row["kind"],
+        "shot_label": row["shot_label"] or "",
+        "angle_tag": row["angle_tag"] or "",
+        "shot_type": row["shot_type"] or "",
+        "blur_score": float(row["blur_score"]) if row["blur_score"] is not None else None,
+        "width": int(row["width"]) if row["width"] is not None else None,
+        "height": int(row["height"]) if row["height"] is not None else None,
+        "flags": [str(x) for x in json.loads(row["flags_json"] or "[]")],
+        "is_anchor": bool(row["is_anchor"]),
+        "is_selected": bool(row["is_selected"]),
+        "caption": row["caption"] or "",
+        "prompt": row["prompt"] or "",
+        "seed": int(row["seed"]) if row["seed"] is not None else None,
+        "created_at": row["created_at"],
+    }
+
+
+def _enrich_dataset_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    imgs = conn.execute(
+        "SELECT kind, is_anchor, is_selected, flags_json FROM dataset_images WHERE dataset_id = ?",
+        (row["id"],),
+    ).fetchall()
+    src_n = sum(1 for r in imgs if r["kind"] == "source")
+    gen_n = sum(1 for r in imgs if r["kind"] == "generated")
+    sel_n = sum(1 for r in imgs if r["is_selected"])
+    anc_n = sum(1 for r in imgs if r["is_anchor"])
+    flg_n = sum(1 for r in imgs if json.loads(r["flags_json"] or "[]"))
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "trigger_word": row["trigger_word"],
+        "pack_id": row["pack_id"],
+        "source_count": src_n,
+        "generated_count": gen_n,
+        "selected_count": sel_n,
+        "anchor_count": anc_n,
+        "flagged_count": flg_n,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_datasets(db_path: Path) -> list[dict[str, Any]]:
+    with _connect(db_path) as conn:
+        rows = conn.execute("SELECT * FROM datasets ORDER BY updated_at DESC").fetchall()
+        return [_enrich_dataset_row(conn, r) for r in rows]
+
+
+def get_dataset(db_path: Path, dataset_id: str) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM datasets WHERE id = ?", (dataset_id,)).fetchone()
+        return _enrich_dataset_row(conn, row) if row else None
+
+
+def create_dataset(db_path: Path, data: dict[str, Any]) -> dict[str, Any]:
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO datasets (id, name, trigger_word, pack_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                data["id"],
+                data["name"],
+                data["trigger_word"],
+                data.get("pack_id", "balanced_18"),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+    return get_dataset(db_path, data["id"])  # type: ignore[return-value]
+
+
+def update_dataset(db_path: Path, dataset_id: str, **updates: Any) -> None:
+    if not updates:
+        return
+    updates["updated_at"] = utc_now_iso()
+    cols = ", ".join(f"{k} = ?" for k in updates.keys())
+    values = list(updates.values()) + [dataset_id]
+    with _connect(db_path) as conn:
+        conn.execute(f"UPDATE datasets SET {cols} WHERE id = ?", values)
+        conn.commit()
+
+
+def delete_dataset(db_path: Path, dataset_id: str) -> bool:
+    with _connect(db_path) as conn:
+        conn.execute("DELETE FROM dataset_images WHERE dataset_id = ?", (dataset_id,))
+        cur = conn.execute("DELETE FROM datasets WHERE id = ?", (dataset_id,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def list_dataset_images(db_path: Path, dataset_id: str) -> list[dict[str, Any]]:
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM dataset_images WHERE dataset_id = ? ORDER BY kind DESC, id ASC",
+            (dataset_id,),
+        ).fetchall()
+        return [_row_to_dataset_image(r) for r in rows]
+
+
+def get_dataset_image(db_path: Path, image_id: int) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM dataset_images WHERE id = ?", (image_id,)).fetchone()
+        return _row_to_dataset_image(row) if row else None
+
+
+def create_dataset_image(db_path: Path, data: dict[str, Any]) -> dict[str, Any]:
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO dataset_images
+            (dataset_id, filename, kind, shot_label, angle_tag, shot_type, blur_score,
+             width, height, flags_json, is_anchor, is_selected, caption, prompt, seed, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                data["dataset_id"],
+                data["filename"],
+                data.get("kind", "source"),
+                data.get("shot_label", ""),
+                data.get("angle_tag", ""),
+                data.get("shot_type", ""),
+                data.get("blur_score"),
+                data.get("width"),
+                data.get("height"),
+                json.dumps(data.get("flags") or []),
+                1 if data.get("is_anchor", False) else 0,
+                1 if data.get("is_selected", True) else 0,
+                data.get("caption", ""),
+                data.get("prompt", ""),
+                data.get("seed"),
+                now,
+            ),
+        )
+        conn.execute("UPDATE datasets SET updated_at = ? WHERE id = ?", (now, data["dataset_id"]))
+        conn.commit()
+        new_id = int(cur.lastrowid)
+    return get_dataset_image(db_path, new_id)  # type: ignore[return-value]
+
+
+def update_dataset_image(db_path: Path, image_id: int, **updates: Any) -> dict[str, Any] | None:
+    if not updates:
+        return get_dataset_image(db_path, image_id)
+    mapped: dict[str, Any] = {}
+    for k, v in updates.items():
+        if k == "flags":
+            mapped["flags_json"] = json.dumps(list(v or []))
+        elif k in ("is_anchor", "is_selected"):
+            mapped[k] = 1 if v else 0
+        else:
+            mapped[k] = v
+    cols = ", ".join(f"{k} = ?" for k in mapped.keys())
+    values = list(mapped.values()) + [image_id]
+    with _connect(db_path) as conn:
+        conn.execute(f"UPDATE dataset_images SET {cols} WHERE id = ?", values)
+        conn.commit()
+    return get_dataset_image(db_path, image_id)
+
+
+def delete_dataset_image(db_path: Path, image_id: int) -> bool:
+    with _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM dataset_images WHERE id = ?", (image_id,))
         conn.commit()
         return cur.rowcount > 0
