@@ -138,6 +138,7 @@
       --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.55);
       --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.65);
       --panel-shadow: none;
+      --timer-ink: #818cf8;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --radius: 10px;
     }
@@ -183,6 +184,7 @@
       --shadow-pop: 0 8px 24px rgba(15, 23, 42, 0.12);
       --shadow-modal: 0 20px 50px rgba(15, 23, 42, 0.18);
       --panel-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --timer-ink: #6366f1;
     }
 
     * { box-sizing: border-box; }
@@ -291,6 +293,115 @@
       border-radius: 50%;
       background: currentColor;
       flex-shrink: 0;
+    }
+    .pod-status-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 4px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+      box-shadow: var(--panel-shadow);
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .pod-status-btn:hover { background: var(--surface-2); border-color: var(--dim); }
+    .pod-status-btn.warn { border-color: var(--warn-border); }
+    .pod-status-btn.err { border-color: var(--danger-border); }
+    .pod-beacon {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--dim);
+      box-shadow: 0 0 0 3.5px rgba(107, 114, 128, 0.18);
+    }
+    .pod-beacon.ok {
+      background: #22c55e;
+      box-shadow: 0 0 0 3.5px rgba(34, 197, 94, 0.2);
+    }
+    .pod-beacon.warn {
+      background: #f59e0b;
+      box-shadow: 0 0 0 3.5px rgba(245, 158, 11, 0.22);
+      animation: pod-pulse 1.8s ease-in-out infinite;
+    }
+    .pod-beacon.err {
+      background: #ef4444;
+      box-shadow: 0 0 0 3.5px rgba(239, 68, 68, 0.22);
+    }
+    @keyframes pod-pulse {
+      0%, 100% { box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22); }
+      50% { box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.08); }
+    }
+    .pod-ident {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      gap: 1px;
+    }
+    .pod-ident-top {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      line-height: 1.2;
+    }
+    .pod-ident-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      max-width: 190px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .pod-ident-id {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      line-height: 1.2;
+      color: var(--dim);
+      font-variant-numeric: tabular-nums;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .pod-timer-ico {
+      width: 14px;
+      height: 14px;
+      color: var(--timer-ink);
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pod-timer-ico svg {
+      width: 14px;
+      height: 14px;
+      display: block;
+    }
+    .pod-status-cost {
+      padding-left: 9px;
+      border-left: 1px solid var(--border-soft);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .pod-cell {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .pod-cell .pod-ident-name {
+      font-size: 13px;
+      max-width: 260px;
+    }
+    .pod-cell .pod-ident-id {
+      font-size: 11.5px;
     }
     .idle-text {
       color: var(--dim);
@@ -1183,6 +1294,8 @@
       .nav-tab { padding: 0 8px; font-size: 12px; }
       .grid-2, .grid-3 { grid-template-columns: 1fr; }
       .metrics { grid-template-columns: repeat(2, 1fr); }
+      .pod-ident-name { max-width: 110px; }
+      .pod-status-cost { display: none; }
     }
   </style>
 </head>
@@ -1203,9 +1316,16 @@
 
     <div class="top-right">
       <button id="btn-cfg-warn" class="status-chip warn" style="display:none;" onclick="showCfgWarn()"></button>
-      <button id="btn-active-chip" class="status-chip" style="display:none;" onclick="toggleDrawer(true)">
-        <span class="dot"></span>
-        <span id="active-chip-text"></span>
+      <button id="btn-active-chip" class="pod-status-btn" style="display:none;" onclick="toggleDrawer(true)">
+        <span id="active-chip-beacon" class="pod-beacon"></span>
+        <span class="pod-ident">
+          <span class="pod-ident-top">
+            <span id="active-chip-name" class="pod-ident-name"></span>
+            <span id="active-chip-timer" class="pod-timer-ico" style="display:none;"></span>
+          </span>
+          <span id="active-chip-sub" class="pod-ident-id"></span>
+        </span>
+        <span id="active-chip-cost" class="pod-status-cost"></span>
       </button>
       <button id="btn-top-stop" class="btn-danger-ghost btn-sm" style="display:none;" onclick="terminateActivePod()">Dừng Pod</button>
       <button id="btn-theme" class="btn-ghost btn-icon theme-btn" type="button" onclick="cycleThemeMode()" aria-label="Chuyển giao diện"></button>
@@ -2066,6 +2186,49 @@
     function stopPolling() {
       if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
     }
+    const STOPWATCH_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" y1="2" x2="14" y2="2"/><line x1="12" y1="14" x2="15" y2="11"/><circle cx="12" cy="14" r="8"/></svg>`;
+    const STAGE_LABELS_VI = {
+      provisioning: "Khởi tạo",
+      syncing_models: "Đồng bộ model",
+      starting_comfy: "Khởi động ComfyUI",
+      ready: "Sẵn sàng",
+      stopped: "Đã dừng",
+      terminated: "Đã tắt",
+      error: "Lỗi",
+    };
+
+    function formatPodDisplayName(rawName, presetName) {
+      const cleaned = String(rawName || "").replace(/^tpl-tpl-/i, "tpl-").trim();
+      const withoutPrefix = cleaned.replace(/^tpl-/i, "");
+      const tpl = state.templates.find((t) =>
+        t.id === cleaned || t.id === withoutPrefix || t.id === `tpl-${withoutPrefix}`
+      );
+      if (tpl) return tpl.name;
+      return presetName || cleaned || "RunPod GPU";
+    }
+
+    function buildTimerTitle(session, idleSeconds) {
+      if (!session) return "";
+      const parts = [];
+      const idleLim = Number(session.idle_terminate_minutes || 0);
+      if (idleLim > 0) {
+        if (idleSeconds != null && !isNaN(idleSeconds)) {
+          const remMin = Math.max(0, Math.ceil((idleLim * 60 - idleSeconds) / 60));
+          parts.push(`Tự tắt khi rảnh: còn ${remMin}m / ${idleLim}m`);
+        } else {
+          parts.push(`Tự tắt sau ${idleLim}m rảnh`);
+        }
+      }
+      if (session.auto_stop_at) {
+        const dt = new Date(session.auto_stop_at);
+        if (!isNaN(dt.getTime())) {
+          const hm = `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
+          parts.push(`Giới hạn tắt: ${hm}`);
+        }
+      }
+      return parts.join(" · ");
+    }
+
     function updateTopBarPod(live) {
       const chip = $("btn-active-chip");
       const stopBtn = $("btn-top-stop");
@@ -2080,11 +2243,29 @@
         if (prevStage !== state.activePodStage && state.currentDataset) renderDatasetView();
         return;
       }
+      const sess = live.session || {};
+      const stateCls = live.error ? "err" : (live.stage === "ready" ? "ok" : "warn");
       chip.style.display = "inline-flex";
       stopBtn.style.display = "inline-flex";
-      chip.className = "status-chip " + (live.error ? "err" : (live.stage === "ready" ? "ok" : "warn"));
-      const cost = Number(live.session.estimated_cost_usd || 0).toFixed(4);
-      $("active-chip-text").textContent = `${live.session.pod_id} · ${live.stage} · $${cost}`;
+      chip.className = "pod-status-btn" + (stateCls === "ok" ? "" : ` ${stateCls}`);
+      $("active-chip-beacon").className = `pod-beacon ${stateCls}`;
+      $("active-chip-name").textContent = formatPodDisplayName(sess.name, sess.preset_name);
+
+      const timerEl = $("active-chip-timer");
+      const timerTitle = buildTimerTitle(sess, live.idle_seconds);
+      if (timerTitle) {
+        timerEl.style.display = "inline-flex";
+        timerEl.innerHTML = STOPWATCH_SVG;
+        timerEl.title = timerTitle;
+      } else {
+        timerEl.style.display = "none";
+      }
+
+      const stageVi = STAGE_LABELS_VI[live.stage] || live.stage;
+      $("active-chip-sub").textContent = (live.stage === "ready" && !live.error)
+        ? String(sess.pod_id || "")
+        : `${sess.pod_id || ""} · ${live.error ? "Lỗi" : stageVi}`;
+      $("active-chip-cost").textContent = `$${Number(sess.estimated_cost_usd || 0).toFixed(4)}`;
       if (prevStage !== state.activePodStage && state.currentDataset) renderDatasetView();
     }
     function renderStageStepper(stage) {
@@ -2431,19 +2612,35 @@
         }
         area.innerHTML = `
           <table>
-            <thead><tr><th>Pod ID</th><th>Tên</th><th>GPU</th><th>Trạng thái</th><th>Giá/h</th><th aria-label="Thao tác"></th></tr></thead>
+            <thead><tr><th>Name</th><th>GPU</th><th>Giá/h</th><th aria-label="Thao tác"></th></tr></thead>
             <tbody>
-              ${state.remotePods.map((p) => `
-                <tr>
-                  <td class="mono">${esc(p.pod_id)}</td>
-                  <td>${esc(p.name)}</td>
-                  <td class="dim">${esc(shortGpu(p.gpu_id))} (${esc(p.cloud)})</td>
-                  <td><span class="flag ${p.status === "RUNNING" ? "cached" : "warn"}">${esc(p.status)}</span></td>
-                  <td class="mono">$${Number(p.cost_per_hr || 0).toFixed(2)}</td>
-                  <td style="text-align:right;">
-                    <button class="btn-danger-ghost btn-sm" onclick="terminatePodById('${esc(p.pod_id)}')">Dừng</button>
-                  </td>
-                </tr>`).join("")}
+              ${state.remotePods.map((p) => {
+                const sess = state.sessions.find((s) => s.pod_id === p.pod_id);
+                const isRunning = p.status === "RUNNING";
+                const beaconCls = isRunning ? "ok" : (["EXITED", "STOPPED"].includes(p.status) ? "warn" : "");
+                const displayName = formatPodDisplayName(p.name, sess?.preset_name);
+                const timerTitle = buildTimerTitle(sess, null);
+                return `
+                  <tr>
+                    <td>
+                      <div class="pod-cell">
+                        <span class="pod-beacon ${beaconCls}"></span>
+                        <div class="pod-ident">
+                          <div class="pod-ident-top">
+                            <span class="pod-ident-name">${esc(displayName)}</span>
+                            ${timerTitle ? `<span class="pod-timer-ico" title="${esc(timerTitle)}">${STOPWATCH_SVG}</span>` : ""}
+                          </div>
+                          <div class="pod-ident-id">${esc(p.pod_id)}${isRunning ? "" : ` · ${esc(p.status)}`}</div>
+                        </div>
+                      </div>
+                    </td>
+                    <td class="dim">${esc(shortGpu(p.gpu_id))} (${esc(p.cloud)})</td>
+                    <td class="mono">$${Number(p.cost_per_hr || 0).toFixed(2)}/h</td>
+                    <td style="text-align:right;">
+                      <button class="btn-danger-ghost btn-sm" onclick="terminatePodById('${esc(p.pod_id)}')">Dừng</button>
+                    </td>
+                  </tr>`;
+              }).join("")}
             </tbody>
           </table>`;
       } catch (e) {
