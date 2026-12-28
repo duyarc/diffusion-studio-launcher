@@ -198,7 +198,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "cloud": "SECURE",
         "disk_gb": 45,
         "auto_stop_minutes": 30,
-        "idle_terminate_minutes": 15,
+        "idle_terminate_minutes": 5,
         "auto_fallback": True,
         "max_fallback_price_usd": 0.75,
         "mirror_to_hf_private": True,
@@ -218,7 +218,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "cloud": "SECURE",
         "disk_gb": 45,
         "auto_stop_minutes": 30,
-        "idle_terminate_minutes": 15,
+        "idle_terminate_minutes": 8,
         "auto_fallback": True,
         "max_fallback_price_usd": 0.75,
         "mirror_to_hf_private": True,
@@ -238,7 +238,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "cloud": "SECURE",
         "disk_gb": 60,
         "auto_stop_minutes": 60,
-        "idle_terminate_minutes": 15,
+        "idle_terminate_minutes": 2,
         "auto_fallback": True,
         "max_fallback_price_usd": 0.90,
         "mirror_to_hf_private": True,
@@ -258,7 +258,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "cloud": "SECURE",
         "disk_gb": 45,
         "auto_stop_minutes": 30,
-        "idle_terminate_minutes": 15,
+        "idle_terminate_minutes": 10,
         "auto_fallback": True,
         "max_fallback_price_usd": 0.75,
         "mirror_to_hf_private": True,
@@ -548,6 +548,14 @@ def init_db(db_path: Path) -> None:
                     tpl.get("datacenter_id"),
                     now,
                 ),
+            )
+            conn.execute(
+                """
+                UPDATE pod_templates
+                SET idle_terminate_minutes = ?
+                WHERE id = ? AND is_builtin = 1 AND idle_terminate_minutes = 15
+                """,
+                (int(tpl["idle_terminate_minutes"]), tpl["id"]),
             )
         for preset in BUILTIN_PRESETS:
             existing_row = conn.execute(

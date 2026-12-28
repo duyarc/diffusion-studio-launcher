@@ -994,8 +994,6 @@
 
     <div class="top-right">
       <button id="btn-cfg-warn" class="status-chip warn" style="display:none;" onclick="showCfgWarn()"></button>
-      <span id="top-idle-text" class="idle-text">Chưa có Pod</span>
-      <button id="btn-top-launch" class="btn-sm" onclick="switchTab('templates');switchSubtab('tpl')">Bật Pod</button>
       <button id="btn-active-chip" class="status-chip" style="display:none;" onclick="toggleDrawer(true)">
         <span class="dot"></span>
         <span id="active-chip-text"></span>
@@ -1065,7 +1063,7 @@
             </div>
           </details>
 
-          <button id="btn-ds-gen" class="btn-primary btn-block" onclick="startOrCancelDatasetGen()">Bật Pod &amp; Sinh bộ ảnh</button>
+          <button id="btn-ds-gen" class="btn-primary btn-block" onclick="startOrCancelDatasetGen()">Sinh bộ ảnh</button>
         </div>
 
         <!-- Right Main Workspace -->
@@ -1101,8 +1099,7 @@
           </div>
 
           <div class="ds-bottom">
-            <input id="ds-caption-input" type="text" placeholder="Bấm chọn 1 ảnh để xem / sửa caption..." disabled onkeydown="if(event.key==='Enter')saveFocusedCaption()" onblur="saveFocusedCaption()" />
-            <button id="btn-ds-save-cap" class="btn-sm" disabled onclick="saveFocusedCaption()">Lưu</button>
+            <input id="ds-caption-input" type="text" placeholder="Bấm chọn 1 ảnh để xem / sửa caption..." disabled onkeydown="if(event.key==='Enter'){this.blur();}" onblur="saveFocusedCaption()" />
             <button id="btn-ds-export" class="btn-primary btn-sm" style="white-space:nowrap;" onclick="exportAndGoTrain()">Chuyển sang Train →</button>
           </div>
         </div>
@@ -1857,15 +1854,11 @@
       if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
     }
     function updateTopBarPod(live) {
-      const idleTxt = $("top-idle-text");
-      const launchBtn = $("btn-top-launch");
       const chip = $("btn-active-chip");
       const stopBtn = $("btn-top-stop");
       const prevStage = state.activePodStage;
       state.activePodStage = live ? live.stage : null;
       if (!live) {
-        idleTxt.style.display = "inline";
-        launchBtn.style.display = "inline-flex";
         chip.style.display = "none";
         stopBtn.style.display = "none";
         $("btn-open-comfy").disabled = true;
@@ -1874,8 +1867,6 @@
         if (prevStage !== state.activePodStage && state.currentDataset) renderDatasetView();
         return;
       }
-      idleTxt.style.display = "none";
-      launchBtn.style.display = "none";
       chip.style.display = "inline-flex";
       stopBtn.style.display = "inline-flex";
       chip.className = "status-chip " + (live.error ? "err" : (live.stage === "ready" ? "ok" : "warn"));
@@ -2474,31 +2465,31 @@
 
       if (running) {
         genBar.style.display = "block";
-        genBtn.textContent = "Dừng sinh";
+        genBtn.textContent = "Dừng";
         genBtn.className = "btn-danger-ghost btn-block";
         const pct = job.total ? Math.round((job.completed / job.total) * 100) : 0;
-        $("ds-gen-label").textContent = job.current_label || "Đang sinh...";
+        $("ds-gen-label").textContent = job.current_label || "Đang sinh ảnh...";
         $("ds-gen-count").textContent = `${job.completed}/${job.total}`;
         $("ds-gen-fill").style.width = `${pct}%`;
       } else if (waitingPod) {
         const stagePct = { provisioning: 20, syncing_models: 55, starting_comfy: 85, ready: 98 };
+        const stageText = {
+          provisioning: "Đang chuẩn bị máy...",
+          syncing_models: "Đang tải model...",
+          starting_comfy: "Đang khởi động trình sinh ảnh...",
+          ready: "Đang bắt đầu sinh ảnh...",
+        };
         const st = state.activePodStage || "provisioning";
         genBar.style.display = "block";
-        genBtn.textContent = "Huỷ chờ Pod";
+        genBtn.textContent = "Dừng";
         genBtn.className = "btn-danger-ghost btn-block";
-        $("ds-gen-label").textContent = `Đang bật Pod (${st}) — sẽ tự sinh ảnh khi sẵn sàng...`;
+        $("ds-gen-label").textContent = stageText[st] || "Đang chuẩn bị máy...";
         $("ds-gen-count").textContent = `${stagePct[st] || 15}%`;
         $("ds-gen-fill").style.width = `${stagePct[st] || 15}%`;
       } else {
         genBar.style.display = "none";
         genBtn.className = "btn-primary btn-block";
-        if (!state.activePodId) {
-          genBtn.textContent = "Bật Pod & Sinh bộ ảnh";
-        } else if (state.activePodStage !== "ready") {
-          genBtn.textContent = "Sinh ngay khi Pod sẵn sàng";
-        } else {
-          genBtn.textContent = "Sinh bộ ảnh";
-        }
+        genBtn.textContent = "Sinh bộ ảnh";
       }
 
       // Anchor strip
@@ -2569,15 +2560,12 @@
     function syncCaptionBar() {
       const im = state.datasetImages.find((i) => i.id === state.focusedImageId);
       const inp = $("ds-caption-input");
-      const btn = $("btn-ds-save-cap");
       if (!im) {
         inp.value = "";
         inp.disabled = true;
-        btn.disabled = true;
         return;
       }
       inp.disabled = false;
-      btn.disabled = false;
       inp.value = im.caption || "";
     }
 
