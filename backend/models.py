@@ -309,3 +309,57 @@ class DatasetGenerateRequest(BaseModel):
     pod_id: str | None = None
     steps: int = Field(default=8, ge=4, le=40)
     cfg: float = Field(default=1.0, ge=1.0, le=10.0)
+
+
+class TrainStartRequest(BaseModel):
+    dataset_id: str = Field(min_length=1, max_length=64)
+    lora_name: str = Field(min_length=1, max_length=64)
+    base_model_id: str = "OpenMOSS-Team/MOSS-Image-Base"
+    mode: Literal["character", "style"] = "character"
+    steps: int = Field(default=1200, ge=100, le=5000)
+    save_every: int = Field(default=200, ge=50, le=1000)
+    sample_every: int = Field(default=200, ge=50, le=1000)
+    lr: float = Field(default=1e-4, gt=1e-6, lt=1e-2)
+    lora_rank: int = Field(default=16, ge=4, le=128)
+    resolution: int = Field(default=1024, ge=512, le=1536)
+    quantize_type: Literal["qfloat8", "convrot8", ""] = "qfloat8"
+    pod_id: str | None = None
+
+
+class TrainPublishRequest(BaseModel):
+    step: int = Field(ge=0)
+    filename: str = Field(min_length=1, max_length=200)
+    terminate_pod: bool = True
+
+
+class TrainJobOut(BaseModel):
+    id: str
+    dataset_id: str
+    dataset_name: str
+    trigger_word: str
+    lora_name: str
+    base_model_id: str
+    mode: str
+    steps: int
+    save_every: int
+    sample_every: int
+    lr: float
+    lora_rank: int
+    resolution: int
+    quantize_type: str
+    pod_id: str | None = None
+    status: str
+    current_step: int = 0
+    loss: float | None = None
+    samples: list[dict[str, Any]] = Field(default_factory=list)
+    checkpoints: list[dict[str, Any]] = Field(default_factory=list)
+    saved_lora_id: int | None = None
+    saved_step: int | None = None
+    error: str | None = None
+    created_at: str
+    updated_at: str
+    finished_at: str | None = None
+    logs_tail: list[str] = Field(default_factory=list)
+    elapsed_s: float = 0.0
+    pod_cost_usd: float = 0.0
+    pod_stage: str | None = None

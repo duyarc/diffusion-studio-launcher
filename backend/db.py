@@ -203,7 +203,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "max_fallback_price_usd": 0.75,
         "mirror_to_hf_private": True,
         "include_krita": False,
-        "image_override": None,
+        "image_override": "ostris/aitoolkit:latest",
         "network_volume_id": None,
         "network_volume_mount_path": "/workspace",
         "datacenter_id": None,
@@ -223,7 +223,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "max_fallback_price_usd": 0.75,
         "mirror_to_hf_private": True,
         "include_krita": False,
-        "image_override": None,
+        "image_override": "ostris/aitoolkit:latest",
         "network_volume_id": None,
         "network_volume_mount_path": "/workspace",
         "datacenter_id": None,
@@ -243,7 +243,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "max_fallback_price_usd": 0.90,
         "mirror_to_hf_private": True,
         "include_krita": False,
-        "image_override": None,
+        "image_override": "ostris/aitoolkit:latest",
         "network_volume_id": None,
         "network_volume_mount_path": "/workspace",
         "datacenter_id": None,
@@ -514,6 +514,43 @@ def init_db(db_path: Path) -> None:
                 created_at TEXT NOT NULL,
                 FOREIGN KEY(dataset_id) REFERENCES datasets(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS train_jobs (
+                id TEXT PRIMARY KEY,
+                dataset_id TEXT NOT NULL,
+                dataset_name TEXT NOT NULL,
+                trigger_word TEXT NOT NULL,
+                lora_name TEXT NOT NULL,
+                base_model_id TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                steps INTEGER NOT NULL,
+                save_every INTEGER NOT NULL,
+                sample_every INTEGER NOT NULL,
+                lr REAL NOT NULL,
+                lora_rank INTEGER NOT NULL,
+                resolution INTEGER NOT NULL,
+                quantize_type TEXT NOT NULL,
+                pod_id TEXT,
+                status TEXT NOT NULL,
+                current_step INTEGER NOT NULL DEFAULT 0,
+                loss REAL,
+                samples_json TEXT NOT NULL DEFAULT '[]',
+                checkpoints_json TEXT NOT NULL DEFAULT '[]',
+                saved_lora_id INTEGER,
+                saved_step INTEGER,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                finished_at TEXT
+            );
+            """
+        )
+        conn.execute(
+            """
+            UPDATE pod_templates
+            SET image_override = 'ostris/aitoolkit:latest'
+            WHERE id = 'tpl-train-moss' AND is_builtin = 1
+              AND (image_override IS NULL OR image_override = '')
             """
         )
         now = utc_now_iso()
@@ -1165,5 +1202,122 @@ def update_dataset_image(db_path: Path, image_id: int, **updates: Any) -> dict[s
 def delete_dataset_image(db_path: Path, image_id: int) -> bool:
     with _connect(db_path) as conn:
         cur = conn.execute("DELETE FROM dataset_images WHERE id = ?", (image_id,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def _row_to_train_job(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "dataset_id": row["dataset_id"],
+        "dataset_name": row["dataset_name"],
+        "trigger_word": row["trigger_word"],
+        "lora_name": row["lora_name"],
+        "base_model_id": row["base_model_id"],
+        "mode": row["mode"],
+        "steps": int(row["steps"]),
+        "save_every": int(row["save_every"]),
+        "sample_every": int(row["sample_every"]),
+        "lr": float(row["lr"]),
+        "lora_rank": int(row["lora_rank"]),
+        "resolution": int(row["resolution"]),
+        "quantize_type": row["quantize_type"] or "",
+        "pod_id": row["pod_id"] or None,
+        "status": row["status"],
+        "current_step": int(row["current_step"] or 0),
+        "loss": float(row["loss"]) if row["loss"] is not None else None,
+        "samples": json.loads(row["samples_json"] or "[]"),
+        "checkpoints": json.loads(row["checkpoints_json"] or "[]"),
+        "saved_lora_id": int(row["saved_lora_id"]) if row["saved_lora_id"] is not None else None,
+        "saved_step": int(row["saved_step"]) if row["saved_step"] is not None else None,
+        "error": row["error"] or None,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "finished_at": row["finished_at"] or None,
+    }
+
+
+def list_train_jobs(db_path: Path, limit: int = 30) -> list[dict[str, Any]]:
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM train_jobs ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [_row_to_train_job(r) for r in rows]
+
+
+def get_train_job(db_path: Path, job_id: str) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM train_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _row_to_train_job(row) if row else None
+
+
+def create_train_job(db_path: Path, data: dict[str, Any]) -> dict[str, Any]:
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO train_jobs
+            (id, dataset_id, dataset_name, trigger_word, lora_name, base_model_id, mode,
+             steps, save_every, sample_every, lr, lora_rank, resolution, quantize_type,
+             pod_id, status, current_step, loss, samples_json, checkpoints_json,
+             saved_lora_id, saved_step, error, created_at, updated_at, finished_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                data["id"],
+                data["dataset_id"],
+                data["dataset_name"],
+                data["trigger_word"],
+                data["lora_name"],
+                data.get("base_model_id", "OpenMOSS-Team/MOSS-Image-Base"),
+                data.get("mode", "character"),
+                int(data.get("steps", 1200)),
+                int(data.get("save_every", 200)),
+                int(data.get("sample_every", 200)),
+                float(data.get("lr", 1e-4)),
+                int(data.get("lora_rank", 16)),
+                int(data.get("resolution", 1024)),
+                str(data.get("quantize_type", "qfloat8")),
+                data.get("pod_id"),
+                data.get("status", "uploading"),
+                int(data.get("current_step", 0)),
+                data.get("loss"),
+                json.dumps(data.get("samples") or []),
+                json.dumps(data.get("checkpoints") or []),
+                data.get("saved_lora_id"),
+                data.get("saved_step"),
+                data.get("error"),
+                now,
+                now,
+                data.get("finished_at"),
+            ),
+        )
+        conn.commit()
+    return get_train_job(db_path, data["id"])  # type: ignore[return-value]
+
+
+def update_train_job(db_path: Path, job_id: str, **updates: Any) -> dict[str, Any] | None:
+    if not updates:
+        return get_train_job(db_path, job_id)
+    mapped: dict[str, Any] = {"updated_at": utc_now_iso()}
+    for k, v in updates.items():
+        if k == "samples":
+            mapped["samples_json"] = json.dumps(v or [])
+        elif k == "checkpoints":
+            mapped["checkpoints_json"] = json.dumps(v or [])
+        else:
+            mapped[k] = v
+    cols = ", ".join(f"{k} = ?" for k in mapped.keys())
+    values = list(mapped.values()) + [job_id]
+    with _connect(db_path) as conn:
+        conn.execute(f"UPDATE train_jobs SET {cols} WHERE id = ?", values)
+        conn.commit()
+    return get_train_job(db_path, job_id)
+
+
+def delete_train_job(db_path: Path, job_id: str) -> bool:
+    with _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM train_jobs WHERE id = ?", (job_id,))
         conn.commit()
         return cur.rowcount > 0

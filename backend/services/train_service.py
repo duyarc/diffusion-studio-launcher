@@ -1,0 +1,584 @@
+"""Local orchestration service for ostris/ai-toolkit MOSS-Image LoRA training."""
+
+from __future__ import annotations
+
+import io
+import re
+import shutil
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+import yaml
+
+from backend.config import Settings
+from backend.db import (
+    create_lora,
+    create_train_job,
+    delete_train_job,
+    get_dataset,
+    get_pod_session,
+    get_train_job,
+    list_pod_sessions,
+    list_train_jobs,
+    update_train_job,
+    utc_now_iso,
+)
+from backend.models import TrainPublishRequest, TrainStartRequest
+from backend.services.dataset_service import prepare_dataset_export
+from backend.services.pod_orchestrator import terminate_pod_session
+from backend.services.runpod_client import RunPodClient
+
+
+def sanitize_lora_name(raw: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9_]+", "_", str(raw or "").strip().lower()).strip("_")
+    return cleaned[:48] or "moss_lora"
+
+
+def train_job_dir(db_path: Path, job_id: str) -> Path:
+    d = db_path.parent / "train" / job_id
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def train_samples_dir(db_path: Path, job_id: str) -> Path:
+    d = train_job_dir(db_path, job_id) / "samples"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def build_moss_aitoolkit_yaml(
+    *,
+    run_name: str,
+    trigger_word: str,
+    dataset_dir: str,
+    train_workspace: str = "/tmp/train_workspace",
+    base_model_id: str = "OpenMOSS-Team/MOSS-Image-Base",
+    mode: str = "character",
+    steps: int = 1200,
+    save_every: int = 200,
+    sample_every: int = 200,
+    lr: float = 1e-4,
+    lora_rank: int = 16,
+    resolution: int = 1024,
+    quantize_type: str = "qfloat8",
+) -> str:
+    """Build verified ostris/ai-toolkit YAML config for arch=moss_image."""
+    tw = (trigger_word or "ohwx").strip()
+    if mode == "style":
+        prompts = [
+            f"{tw}, cozy sunlit coffee shop interior with wooden tables and warm light",
+            f"{tw}, portrait of a young woman standing on a rainy city street at dusk",
+            f"{tw}, scenic mountain lake at golden hour, dramatic reflections",
+        ]
+    else:
+        prompts = [
+            f"{tw}, close-up portrait smiling softly, natural daylight, neutral backdrop, photorealistic",
+            f"{tw}, half body shot wearing a white linen shirt in a sunlit cafe, 3/4 view, photorealistic",
+            f"{tw}, full body shot standing outdoors on a city sidewalk, casual outfit, soft golden light",
+        ]
+
+    model_cfg: dict[str, Any] = {
+        "name_or_path": base_model_id,
+        "arch": "moss_image",
+        "quantize": bool(quantize_type),
+        "quantize_te": True,
+        "qtype_te": "qfloat8",
+        "low_vram": True,
+    }
+    if quantize_type:
+        model_cfg["qtype"] = quantize_type
+
+    res_buckets = sorted({512, 768, int(resolution)})
+    cfg: dict[str, Any] = {
+        "job": "extension",
+        "config": {
+            "name": run_name,
+            "process": [
+                {
+                    "type": "sd_trainer",
+                    "training_folder": f"{train_workspace.rstrip('/')}/output",
+                    "device": "cuda:0",
+                    "trigger_word": tw,
+                    "network": {
+                        "type": "lora",
+                        "linear": int(lora_rank),
+                        "linear_alpha": int(lora_rank),
+                    },
+                    "save": {
+                        "dtype": "bf16",
+                        "save_every": int(save_every),
+                        "max_step_saves_to_keep": 10,
+                        "push_to_hub": False,
+                    },
+                    "datasets": [
+                        {
+                            "folder_path": dataset_dir,
+                            "caption_ext": "txt",
+                            "caption_dropout_rate": 0.05,
+                            "shuffle_tokens": False,
+                            "cache_latents_to_disk": True,
+                            "cache_text_embeddings": True,
+                            "resolution": res_buckets,
+                        }
+                    ],
+                    "train": {
+                        "batch_size": 1,
+                        "steps": int(steps),
+                        "gradient_accumulation_steps": 1,
+                        "train_unet": True,
+                        "train_text_encoder": False,
+                        "gradient_checkpointing": True,
+                        "noise_scheduler": "flowmatch",
+                        "optimizer": "adamw8bit",
+                        "lr": float(lr),
+                        "dtype": "bf16",
+                    },
+                    "model": model_cfg,
+                    "sample": {
+                        "sampler": "flowmatch",
+                        "sample_every": int(sample_every),
+                        "width": 896,
+                        "height": 1152,
+                        "prompts": prompts,
+                        "seed": 42,
+                        "walk_seed": True,
+                        "guidance_scale": 3.5,
+                        "sample_steps": 24,
+                    },
+                }
+            ],
+        },
+    }
+    return yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True)
+
+
+def _decorate_samples(job_id: str, raw_samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    decorated: list[dict[str, Any]] = []
+    for grp in raw_samples or []:
+        imgs = []
+        for im in grp.get("images") or []:
+            fname = str(im.get("filename") or "")
+            if not fname:
+                continue
+            imgs.append(
+                {
+                    "filename": fname,
+                    "prompt_idx": int(im.get("prompt_idx") or 0),
+                    "url": f"/api/train/jobs/{job_id}/sample/{fname}",
+                }
+            )
+        decorated.append({"step": int(grp.get("step") or 0), "images": imgs})
+    return decorated
+
+
+def _resolve_train_pod(settings: Settings, pod_id: str | None) -> dict[str, Any]:
+    if pod_id:
+        sess = get_pod_session(settings.db_path, pod_id)
+        if not sess:
+            raise ValueError(f"Pod {pod_id} không tồn tại.")
+        if sess.get("status") in ("terminated", "stopped"):
+            raise ValueError(f"Pod {pod_id} đã dừng.")
+        return sess
+    active = list_pod_sessions(settings.db_path, active_only=True, limit=20)
+    train_sess = next((s for s in active if "train" in str(s.get("name") or "").lower()), None)
+    if train_sess:
+        return train_sess
+    if not active:
+        raise RuntimeError("Chưa có Pod Train nào đang chạy.")
+    return next((s for s in active if s.get("status") == "ready"), active[0])
+
+
+def _agent_headers(session: dict[str, Any]) -> dict[str, str]:
+    tok = (session.get("agent_token") or "").strip()
+    return {"Authorization": f"Bearer {tok}"} if tok else {}
+
+
+def _pack_export_zip(export_dir: Path) -> bytes:
+    allowed = {".png", ".jpg", ".jpeg", ".webp", ".txt"}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for p in sorted(export_dir.iterdir()):
+            if p.is_file() and p.suffix.lower() in allowed:
+                zf.write(p, arcname=p.name)
+    return buf.getvalue()
+
+
+def _parse_elapsed_s(job: dict[str, Any]) -> float:
+    try:
+        start = datetime.fromisoformat(str(job["created_at"]).replace("Z", "+00:00"))
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        end_raw = job.get("finished_at")
+        end = datetime.fromisoformat(str(end_raw).replace("Z", "+00:00")) if end_raw else datetime.now(timezone.utc)
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        return round(max(0.0, (end - start).total_seconds()), 1)
+    except Exception:
+        return 0.0
+
+
+def _cache_new_samples(
+    settings: Settings,
+    job_id: str,
+    run_name: str,
+    samples: list[dict[str, Any]],
+    session: dict[str, Any],
+    *,
+    agent_transport: httpx.BaseTransport | None = None,
+) -> None:
+    sdir = train_samples_dir(settings.db_path, job_id)
+    agent_url = session["agent_url"].rstrip("/")
+    headers = _agent_headers(session)
+    with httpx.Client(timeout=10.0, transport=agent_transport) as http:
+        for grp in samples:
+            for im in grp.get("images") or []:
+                fname = str(im.get("filename") or "")
+                if not fname or "/" in fname or "\\" in fname or ".." in fname:
+                    continue
+                dest = sdir / fname
+                if dest.exists() and dest.stat().st_size > 0:
+                    continue
+                try:
+                    r = http.get(f"{agent_url}/train/sample/{run_name}/{fname}", headers=headers)
+                    if r.status_code == 200 and r.content:
+                        dest.write_bytes(r.content)
+                except Exception:
+                    continue
+
+
+def start_train_job(
+    settings: Settings,
+    req: TrainStartRequest,
+    *,
+    agent_transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    ds = get_dataset(settings.db_path, req.dataset_id)
+    if not ds:
+        raise KeyError(f"Dataset not found: {req.dataset_id}")
+
+    exported = prepare_dataset_export(settings.db_path, req.dataset_id)
+    if int(exported.get("image_count") or 0) <= 0:
+        raise ValueError("Dataset chưa có ảnh nào được chọn (tick ✓) để train.")
+
+    session = _resolve_train_pod(settings, req.pod_id)
+    lora_name = sanitize_lora_name(req.lora_name)
+    job_id = f"tr_{uuid.uuid4().hex[:8]}"
+
+    job = create_train_job(
+        settings.db_path,
+        {
+            "id": job_id,
+            "dataset_id": ds["id"],
+            "dataset_name": ds["name"],
+            "trigger_word": ds["trigger_word"],
+            "lora_name": lora_name,
+            "base_model_id": req.base_model_id,
+            "mode": req.mode,
+            "steps": req.steps,
+            "save_every": req.save_every,
+            "sample_every": req.sample_every,
+            "lr": req.lr,
+            "lora_rank": req.lora_rank,
+            "resolution": req.resolution,
+            "quantize_type": req.quantize_type,
+            "pod_id": session["pod_id"],
+            "status": "uploading",
+        },
+    )
+
+    agent_url = session["agent_url"].rstrip("/")
+    headers = _agent_headers(session)
+    try:
+        zip_bytes = _pack_export_zip(Path(exported["export_dir"]))
+        with httpx.Client(timeout=120.0, transport=agent_transport) as http:
+            r_up = http.post(
+                f"{agent_url}/train/dataset",
+                headers=headers,
+                data={"job_id": job_id},
+                files={"file": (f"{ds['id']}.zip", zip_bytes, "application/zip")},
+            )
+            r_up.raise_for_status()
+            dataset_dir = str(r_up.json().get("dataset_dir") or f"/tmp/train_workspace/datasets/{job_id}")
+            train_ws = str(Path(dataset_dir).parent.parent).replace("\\", "/")
+            if not train_ws.startswith("/"):
+                train_ws = "/tmp/train_workspace"
+
+            cfg_yaml = build_moss_aitoolkit_yaml(
+                run_name=lora_name,
+                trigger_word=ds["trigger_word"],
+                dataset_dir=dataset_dir,
+                train_workspace=train_ws,
+                base_model_id=req.base_model_id,
+                mode=req.mode,
+                steps=req.steps,
+                save_every=req.save_every,
+                sample_every=req.sample_every,
+                lr=req.lr,
+                lora_rank=req.lora_rank,
+                resolution=req.resolution,
+                quantize_type=req.quantize_type,
+            )
+
+            r_st = http.post(
+                f"{agent_url}/train/start",
+                headers=headers,
+                json={
+                    "job_id": job_id,
+                    "run_name": lora_name,
+                    "config_yaml": cfg_yaml,
+                    "total_steps": req.steps,
+                },
+            )
+            r_st.raise_for_status()
+
+        updated = update_train_job(settings.db_path, job_id, status="running", error=None) or job
+        return {
+            **updated,
+            "logs_tail": [],
+            "elapsed_s": _parse_elapsed_s(updated),
+            "pod_cost_usd": float(session.get("estimated_cost_usd") or 0.0),
+            "pod_stage": session.get("status"),
+        }
+    except Exception as exc:
+        update_train_job(
+            settings.db_path,
+            job_id,
+            status="failed",
+            error=str(exc)[:400],
+            finished_at=utc_now_iso(),
+        )
+        raise
+
+
+def list_all_train_jobs(settings: Settings) -> list[dict[str, Any]]:
+    jobs = list_train_jobs(settings.db_path, limit=30)
+    out: list[dict[str, Any]] = []
+    for j in jobs:
+        sess = get_pod_session(settings.db_path, j["pod_id"]) if j.get("pod_id") else None
+        out.append(
+            {
+                **j,
+                "samples": _decorate_samples(j["id"], j.get("samples") or []),
+                "logs_tail": [],
+                "elapsed_s": _parse_elapsed_s(j),
+                "pod_cost_usd": float(sess.get("estimated_cost_usd") or 0.0) if sess else 0.0,
+                "pod_stage": sess.get("status") if sess else None,
+            }
+        )
+    return out
+
+
+def poll_train_job(
+    settings: Settings,
+    job_id: str,
+    *,
+    agent_transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    job = get_train_job(settings.db_path, job_id)
+    if not job:
+        raise KeyError(f"Train job not found: {job_id}")
+
+    sess = get_pod_session(settings.db_path, job["pod_id"]) if job.get("pod_id") else None
+    logs_tail: list[str] = []
+    elapsed_s = _parse_elapsed_s(job)
+
+    if sess and sess.get("status") not in ("terminated", "stopped") and job["status"] in ("uploading", "running"):
+        try:
+            with httpx.Client(timeout=6.0, transport=agent_transport) as http:
+                r = http.get(f"{sess['agent_url'].rstrip('/')}/train/status", headers=_agent_headers(sess))
+            if r.status_code == 200:
+                st = r.json()
+                raw_samples = list(st.get("samples") or [])
+                decorated = _decorate_samples(job_id, raw_samples)
+                _cache_new_samples(
+                    settings,
+                    job_id,
+                    job["lora_name"],
+                    raw_samples,
+                    sess,
+                    agent_transport=agent_transport,
+                )
+                remote_status = str(st.get("status") or job["status"])
+                if remote_status == "idle":
+                    remote_status = job["status"]
+                updates: dict[str, Any] = {
+                    "status": remote_status,
+                    "current_step": int(st.get("current_step") or 0),
+                    "loss": st.get("loss"),
+                    "checkpoints": list(st.get("checkpoints") or []),
+                    "samples": decorated,
+                    "error": st.get("error"),
+                }
+                if remote_status in ("completed", "failed", "cancelled") and not job.get("finished_at"):
+                    updates["finished_at"] = utc_now_iso()
+                job = update_train_job(settings.db_path, job_id, **updates) or job
+                logs_tail = list(st.get("logs_tail") or [])
+                elapsed_s = float(st.get("elapsed_s") or elapsed_s)
+        except Exception:
+            pass
+    else:
+        job["samples"] = _decorate_samples(job_id, job.get("samples") or [])
+
+    return {
+        **job,
+        "logs_tail": logs_tail,
+        "elapsed_s": elapsed_s,
+        "pod_cost_usd": float(sess.get("estimated_cost_usd") or 0.0) if sess else 0.0,
+        "pod_stage": sess.get("status") if sess else None,
+    }
+
+
+def stop_train_job(
+    settings: Settings,
+    job_id: str,
+    *,
+    agent_transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    job = get_train_job(settings.db_path, job_id)
+    if not job:
+        raise KeyError(f"Train job not found: {job_id}")
+    sess = get_pod_session(settings.db_path, job["pod_id"]) if job.get("pod_id") else None
+    if sess and sess.get("status") not in ("terminated", "stopped"):
+        try:
+            with httpx.Client(timeout=8.0, transport=agent_transport) as http:
+                http.post(f"{sess['agent_url'].rstrip('/')}/train/stop", headers=_agent_headers(sess))
+        except Exception:
+            pass
+    updated = update_train_job(
+        settings.db_path,
+        job_id,
+        status="cancelled",
+        finished_at=job.get("finished_at") or utc_now_iso(),
+    ) or job
+    return {
+        **updated,
+        "samples": _decorate_samples(job_id, updated.get("samples") or []),
+        "logs_tail": [],
+        "elapsed_s": _parse_elapsed_s(updated),
+        "pod_cost_usd": float(sess.get("estimated_cost_usd") or 0.0) if sess else 0.0,
+        "pod_stage": sess.get("status") if sess else None,
+    }
+
+
+def publish_train_checkpoint(
+    settings: Settings,
+    job_id: str,
+    req: TrainPublishRequest,
+    *,
+    agent_transport: httpx.BaseTransport | None = None,
+    runpod_client: RunPodClient | None = None,
+) -> dict[str, Any]:
+    job = get_train_job(settings.db_path, job_id)
+    if not job:
+        raise KeyError(f"Train job not found: {job_id}")
+    if not settings.hf_private_repo or not settings.hf_token:
+        raise ValueError("Thiếu cấu hình HF_PRIVATE_REPO hoặc HF_TOKEN trong .env.")
+    if not job.get("pod_id"):
+        raise ValueError("Job này không gắn với Pod nào.")
+    sess = get_pod_session(settings.db_path, job["pod_id"])
+    if not sess or sess.get("status") in ("terminated", "stopped"):
+        raise ValueError("Pod train đã dừng — không thể tải checkpoint.")
+
+    hf_repo_path = f"loras/{job['lora_name']}_step{req.step}.safetensors"
+    with httpx.Client(timeout=300.0, transport=agent_transport) as http:
+        r = http.post(
+            f"{sess['agent_url'].rstrip('/')}/train/publish",
+            headers=_agent_headers(sess),
+            json={
+                "run_name": job["lora_name"],
+                "filename": req.filename,
+                "hf_repo_path": hf_repo_path,
+            },
+        )
+        r.raise_for_status()
+        res = r.json()
+
+    uploaded_path = str(res.get("mirrored_hf_path") or hf_repo_path)
+    lora = create_lora(
+        settings.db_path,
+        {
+            "name": f"{job['lora_name']} (step {req.step})",
+            "base_model": "MOSS Image",
+            "source": "hf_private",
+            "hf_repo_id": settings.hf_private_repo,
+            "hf_filename": uploaded_path,
+            "filename": Path(uploaded_path).name,
+            "sha256": res.get("sha256"),
+            "size_bytes": res.get("size_bytes"),
+            "trigger_words": [job["trigger_word"]],
+            "mirrored_hf_path": uploaded_path,
+        },
+    )
+    updated_job = update_train_job(
+        settings.db_path,
+        job_id,
+        saved_lora_id=int(lora["id"]),
+        saved_step=int(req.step),
+    ) or job
+
+    pod_terminated = False
+    if req.terminate_pod and job.get("pod_id"):
+        try:
+            terminate_pod_session(settings, job["pod_id"], runpod_client=runpod_client)
+            pod_terminated = True
+        except Exception:
+            pod_terminated = False
+
+    return {
+        "ok": True,
+        "lora": lora,
+        "job": {
+            **updated_job,
+            "samples": _decorate_samples(job_id, updated_job.get("samples") or []),
+            "logs_tail": [],
+            "elapsed_s": _parse_elapsed_s(updated_job),
+            "pod_cost_usd": float(sess.get("estimated_cost_usd") or 0.0),
+            "pod_stage": "terminated" if pod_terminated else sess.get("status"),
+        },
+        "pod_terminated": pod_terminated,
+    }
+
+
+def get_train_sample_path(
+    settings: Settings,
+    job_id: str,
+    filename: str,
+    *,
+    agent_transport: httpx.BaseTransport | None = None,
+) -> Path:
+    if not filename or "/" in filename or "\\" in filename or ".." in filename:
+        raise ValueError("Invalid filename")
+    job = get_train_job(settings.db_path, job_id)
+    if not job:
+        raise KeyError(f"Train job not found: {job_id}")
+    sdir = train_samples_dir(settings.db_path, job_id)
+    local_path = (sdir / filename).resolve()
+    local_path.relative_to(sdir.resolve())
+    if local_path.exists() and local_path.stat().st_size > 0:
+        return local_path
+
+    sess = get_pod_session(settings.db_path, job["pod_id"]) if job.get("pod_id") else None
+    if not sess or sess.get("status") in ("terminated", "stopped"):
+        raise FileNotFoundError("Sample image not found locally and training pod is stopped")
+
+    with httpx.Client(timeout=15.0, transport=agent_transport) as http:
+        r = http.get(
+            f"{sess['agent_url'].rstrip('/')}/train/sample/{job['lora_name']}/{filename}",
+            headers=_agent_headers(sess),
+        )
+    if r.status_code != 200:
+        raise FileNotFoundError(f"Sample image not found on pod (HTTP {r.status_code})")
+    local_path.write_bytes(r.content)
+    return local_path
+
+
+def remove_train_job(settings: Settings, job_id: str) -> bool:
+    ok = delete_train_job(settings.db_path, job_id)
+    job_dir = settings.db_path.parent / "train" / job_id
+    if job_dir.exists():
+        shutil.rmtree(job_dir, ignore_errors=True)
+    return ok

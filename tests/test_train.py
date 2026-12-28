@@ -1,0 +1,304 @@
+"""Tests for Chặng 3: MOSS-Image LoRA training via ostris/ai-toolkit."""
+
+from __future__ import annotations
+
+import io
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import httpx
+import yaml
+from fastapi.testclient import TestClient
+
+import pod.train_agent as train_agent
+from backend.config import Settings, get_settings
+from backend.db import create_dataset, create_dataset_image, create_pod_session, init_db, list_loras, utc_now_iso
+from backend.main import app
+from backend.models import TrainPublishRequest, TrainStartRequest
+from backend.services.dataset_service import dataset_images_dir
+from backend.services.pod_orchestrator import launch_pod_from_template
+from backend.services.train_service import (
+    build_moss_aitoolkit_yaml,
+    get_train_sample_path,
+    poll_train_job,
+    publish_train_checkpoint,
+    start_train_job,
+)
+
+
+def _settings(tmp_path: Path) -> Settings:
+    return Settings(
+        db_path=tmp_path / "studio.db",
+        runpod_api_key="rp_test",
+        hf_token="hf_test",
+        hf_private_repo="user/diffusion-studio",
+        civitai_api_key="civ_test",
+    )
+
+
+class _FakeRunPodClient:
+    def __init__(self) -> None:
+        self.created: list[dict[str, Any]] = []
+        self.terminated: list[str] = []
+
+    def create_pod(self, **kwargs: Any) -> dict[str, Any]:
+        self.created.append(kwargs)
+        return {"id": "pod_train_123", "desiredStatus": "RUNNING"}
+
+    def terminate_pod(self, pod_id: str) -> None:
+        self.terminated.append(pod_id)
+
+
+def test_build_moss_aitoolkit_yaml_structure() -> None:
+    raw = build_moss_aitoolkit_yaml(
+        run_name="trieudang_moss",
+        trigger_word="trieudang",
+        dataset_dir="/tmp/train_workspace/datasets/tr_1",
+        mode="character",
+        steps=1200,
+        save_every=200,
+        sample_every=200,
+        lr=1e-4,
+        lora_rank=16,
+        resolution=1024,
+        quantize_type="qfloat8",
+    )
+    cfg = yaml.safe_load(raw)
+    assert cfg["job"] == "extension"
+    assert cfg["config"]["name"] == "trieudang_moss"
+    proc = cfg["config"]["process"][0]
+    assert proc["type"] == "sd_trainer"
+    assert proc["trigger_word"] == "trieudang"
+    assert proc["network"]["type"] == "lora"
+    assert proc["network"]["linear"] == 16
+    assert proc["datasets"][0]["cache_text_embeddings"] is True
+    assert proc["train"]["train_text_encoder"] is False
+    assert proc["train"]["noise_scheduler"] == "flowmatch"
+    assert proc["model"]["arch"] == "moss_image"
+    assert proc["model"]["qtype"] == "qfloat8"
+    assert len(proc["sample"]["prompts"]) == 3
+    assert all("trieudang" in p for p in proc["sample"]["prompts"])
+
+    # Empty quantize omits qtype key
+    raw_bf16 = build_moss_aitoolkit_yaml(
+        run_name="bf16_run",
+        trigger_word="tok",
+        dataset_dir="/tmp/ds",
+        quantize_type="",
+    )
+    cfg_bf16 = yaml.safe_load(raw_bf16)
+    m_bf16 = cfg_bf16["config"]["process"][0]["model"]
+    assert m_bf16["quantize"] is False
+    assert "qtype" not in m_bf16
+
+
+def test_train_agent_dataset_upload_and_scan_parsing(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(train_agent, "TRAIN_WORKSPACE", tmp_path)
+    monkeypatch.setenv("POD_AGENT_TOKEN", "secret-tok")
+
+    client = TestClient(train_agent.app)
+
+    # Ping requires no auth
+    assert client.get("/ping").status_code == 200
+    # Health requires auth
+    assert client.get("/health").status_code == 401
+    hr = client.get("/health", headers={"Authorization": "Bearer secret-tok"})
+    assert hr.status_code == 200
+    assert hr.json()["mode"] == "train"
+    assert hr.json()["comfy_ready"] is True
+
+    # Valid zip upload
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("img1.png", b"\x89PNG\r\n\x1a\nfake")
+        zf.writestr("img1.txt", "trieudang, close-up portrait")
+    r_up = client.post(
+        "/train/dataset",
+        headers={"Authorization": "Bearer secret-tok"},
+        data={"job_id": "tr_abc123"},
+        files={"file": ("ds.zip", buf.getvalue(), "application/zip")},
+    )
+    assert r_up.status_code == 200
+    assert r_up.json()["files_count"] == 2
+    assert (tmp_path / "datasets" / "tr_abc123" / "img1.txt").exists()
+
+    # Path traversal rejected
+    bad = io.BytesIO()
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr("../evil.txt", "nope")
+    r_bad = client.post(
+        "/train/dataset",
+        headers={"Authorization": "Bearer secret-tok"},
+        data={"job_id": "tr_bad"},
+        files={"file": ("bad.zip", bad.getvalue(), "application/zip")},
+    )
+    assert r_bad.status_code == 400
+
+    # Checkpoint & sample scanning
+    run_dir = tmp_path / "output" / "trieudang_moss"
+    samples_dir = run_dir / "samples"
+    samples_dir.mkdir(parents=True)
+    (run_dir / "trieudang_moss_000000600.safetensors").write_bytes(b"a" * 32)
+    (run_dir / "trieudang_moss_000001000.safetensors").write_bytes(b"b" * 48)
+    (run_dir / "trieudang_moss.safetensors").write_bytes(b"c" * 64)
+    (samples_dir / "1735000000000__000000600_1.jpg").write_bytes(b"s1")
+    (samples_dir / "1735000000000__000000600_0.jpg").write_bytes(b"s0")
+    (samples_dir / "1735000000000__000001000_0.jpg").write_bytes(b"s2")
+
+    ckpts = train_agent.scan_checkpoints(run_dir, total_steps=1200)
+    assert [c["step"] for c in ckpts] == [600, 1000, 1200]
+    assert ckpts[-1]["is_final"] is True
+
+    samples = train_agent.scan_samples(run_dir)
+    assert [g["step"] for g in samples] == [600, 1000]
+    assert [im["prompt_idx"] for im in samples[0]["images"]] == [0, 1]
+
+
+def test_train_pod_launch_injects_train_agent_not_comfy(tmp_path: Path) -> None:
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    rp = _FakeRunPodClient()
+
+    sess = launch_pod_from_template(s, "tpl-train-moss", runpod_client=rp)
+    assert sess["pod_id"] == "pod_train_123"
+    assert sess["name"] == "tpl-train-moss"  # no tpl-tpl- double prefix
+    assert len(rp.created) == 1
+    req = rp.created[0]
+    assert req["image"] == "ostris/aitoolkit:latest"
+    assert "TRAIN_AGENT_B64" in req["env"]
+    assert "BOOTSTRAP_MANIFEST_B64" not in req["env"]
+    assert "POD_AGENT_B64" not in req["env"]
+
+
+def test_train_api_start_poll_sample_cache_and_publish_terminates_pod(tmp_path: Path) -> None:
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    # Verify /api/train/jobs route is mounted on FastAPI app (against isolated tmp DB)
+    app.dependency_overrides[get_settings] = lambda: s
+    try:
+        api_client = TestClient(app)
+        assert api_client.get("/api/train/jobs").status_code == 200
+    finally:
+        app.dependency_overrides.clear()
+
+    # Seed dataset + image
+    create_dataset(s.db_path, {"id": "ds_test", "name": "Test Char", "trigger_word": "trieudang"})
+    img_dir = dataset_images_dir(s.db_path, "ds_test")
+    (img_dir / "src_1.png").write_bytes(b"\x89PNG\r\n\x1a\nimg")
+    (img_dir / "src_1.txt").write_text("trieudang, front portrait", encoding="utf-8")
+    create_dataset_image(
+        s.db_path,
+        {
+            "dataset_id": "ds_test",
+            "filename": "src_1.png",
+            "kind": "source",
+            "is_anchor": True,
+            "is_selected": True,
+            "caption": "trieudang, front portrait",
+        },
+    )
+
+    now = utc_now_iso()
+    create_pod_session(
+        s.db_path,
+        {
+            "pod_id": "pod_tr_1",
+            "name": "tpl-train-moss",
+            "gpu_id": "NVIDIA A40",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.49,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "agent_token": "tok_123",
+            "comfy_url": "https://pod_tr_1-8188.proxy.runpod.net",
+            "agent_url": "https://pod_tr_1-8189.proxy.runpod.net",
+            "status": "ready",
+            "disk_gb": 60,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 2,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+
+    seen_calls: list[tuple[str, str]] = []
+    sample_bytes = b"\xff\xd8\xff\xe0fakejpeg"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_calls.append((request.method, request.url.path))
+        assert request.headers.get("Authorization") == "Bearer tok_123"
+        if request.url.path == "/train/dataset":
+            return httpx.Response(200, json={"ok": True, "dataset_dir": "/tmp/train_workspace/datasets/j1", "files_count": 2})
+        if request.url.path == "/train/start":
+            return httpx.Response(200, json={"status": "running", "current_step": 0})
+        if request.url.path == "/train/status":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "current_step": 1200,
+                    "total_steps": 1200,
+                    "loss": 0.0812,
+                    "elapsed_s": 540.0,
+                    "logs_tail": ["step 1200/1200 loss=0.0812"],
+                    "checkpoints": [
+                        {"filename": "trieudang_moss_000001000.safetensors", "step": 1000, "size_bytes": 123456, "is_final": False}
+                    ],
+                    "samples": [
+                        {"step": 1000, "images": [{"filename": "1735__000001000_0.jpg", "prompt_idx": 0}]}
+                    ],
+                },
+            )
+        if request.url.path.startswith("/train/sample/"):
+            return httpx.Response(200, content=sample_bytes, headers={"content-type": "image/jpeg"})
+        if request.url.path == "/train/publish":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "mirrored_hf_path": "loras/trieudang_moss_step1000.safetensors",
+                    "sha256": "deadbeef",
+                    "size_bytes": 123456,
+                },
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    job = start_train_job(
+        s,
+        TrainStartRequest(dataset_id="ds_test", lora_name="trieudang_moss"),
+        agent_transport=transport,
+    )
+    assert job["status"] == "running"
+    assert job["lora_name"] == "trieudang_moss"
+
+    polled = poll_train_job(s, job["id"], agent_transport=transport)
+    assert polled["status"] == "completed"
+    assert polled["current_step"] == 1200
+    assert polled["loss"] == 0.0812
+    assert polled["samples"][0]["images"][0]["url"].startswith(f"/api/train/jobs/{job['id']}/sample/")
+
+    # Sample was cached locally
+    cached_path = get_train_sample_path(s, job["id"], "1735__000001000_0.jpg", agent_transport=transport)
+    assert cached_path.exists()
+    assert cached_path.read_bytes() == sample_bytes
+
+    # Publish registers saved LoRA and terminates pod
+    rp = _FakeRunPodClient()
+    pub = publish_train_checkpoint(
+        s,
+        job["id"],
+        TrainPublishRequest(step=1000, filename="trieudang_moss_000001000.safetensors", terminate_pod=True),
+        agent_transport=transport,
+        runpod_client=rp,
+    )
+    assert pub["ok"] is True
+    assert pub["pod_terminated"] is True
+    assert rp.terminated == ["pod_tr_1"]
+    assert pub["job"]["saved_step"] == 1000
+
+    loras = list_loras(s.db_path)
+    assert len(loras) == 1
+    assert loras[0]["base_model"] == "MOSS Image"
+    assert loras[0]["mirrored_hf_path"] == "loras/trieudang_moss_step1000.safetensors"

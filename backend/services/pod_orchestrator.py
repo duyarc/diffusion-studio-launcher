@@ -57,6 +57,7 @@ class NoGpuAvailableError(RuntimeError):
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _POD_AGENT_FILE = _PROJECT_ROOT / "pod" / "agent.py"
+_TRAIN_AGENT_FILE = _PROJECT_ROOT / "pod" / "train_agent.py"
 _REFRESH_NODE_FILE = _PROJECT_ROOT / "pod" / "comfy_refresh_node" / "__init__.py"
 
 KRITA_COMMON_MODELS: list[dict[str, Any]] = [
@@ -211,9 +212,73 @@ wait -n "$AGENT_PID" "$COMFY_PID"
 """
 
 
+_TRAIN_BOOT_SCRIPT = r"""set -euo pipefail
+export HF_XET_HIGH_PERFORMANCE=1
+export HF_HOME=/tmp/hf_cache
+export TRAIN_WORKSPACE=/tmp/train_workspace
+
+if [ "${USE_NETWORK_VOLUME:-0}" = "1" ] && [ -d "${NETWORK_VOLUME_PATH:-/workspace}" ]; then
+  export HF_HOME="${NETWORK_VOLUME_PATH:-/workspace}/hf_cache"
+fi
+
+AITK_DIR=""
+for d in /app/ai-toolkit /workspace/ai-toolkit /opt/ai-toolkit /ai-toolkit; do
+  if [ -f "$d/run.py" ]; then AITK_DIR="$d"; break; fi
+done
+if [ -z "$AITK_DIR" ]; then
+  echo "[train-boot] Cloning ostris/ai-toolkit into /opt/ai-toolkit..."
+  git clone --depth 1 https://github.com/ostris/ai-toolkit.git /opt/ai-toolkit
+  AITK_DIR="/opt/ai-toolkit"
+fi
+if [ ! -d "$AITK_DIR/extensions_built_in/diffusion_models/moss_image" ]; then
+  echo "[train-boot] Updating ai-toolkit for moss_image support..."
+  timeout 60 git -C "$AITK_DIR" pull --ff-only || true
+fi
+export AITK_DIR
+echo "[train-boot] AITK_DIR=$AITK_DIR"
+
+PY=""
+for cand in "$AITK_DIR/venv/bin/python" "$AITK_DIR/.venv/bin/python" /opt/venv/bin/python /opt/conda/bin/python /usr/local/bin/python3 python3 python; do
+  if command -v "$cand" >/dev/null 2>&1 || [ -x "$cand" ]; then
+    if "$cand" -c "import torch" >/dev/null 2>&1; then PY="$cand"; break; fi
+  fi
+done
+if [ -z "$PY" ]; then PY="$(command -v python3 || command -v python)"; fi
+echo "[train-boot] PY=$PY"
+
+mkdir -p /tmp/studio-train-agent "$HF_HOME" "$TRAIN_WORKSPACE/datasets" "$TRAIN_WORKSPACE/configs" "$TRAIN_WORKSPACE/output"
+"$PY" -c 'import base64, os, pathlib; pathlib.Path("/tmp/studio-train-agent/train_agent.py").write_bytes(base64.b64decode(os.environ["TRAIN_AGENT_B64"]))'
+
+if ! "$PY" -c "import fastapi, uvicorn, multipart, yaml, huggingface_hub, hf_xet" >/dev/null 2>&1; then
+  echo "[train-boot] Installing lightweight train agent deps..."
+  "$PY" -m pip install -q --no-cache-dir --timeout 30 --retries 2 fastapi uvicorn python-multipart pyyaml "huggingface_hub>=0.29" hf-xet
+fi
+
+echo "[train-boot] Starting Training Agent on :8189..."
+exec "$PY" -m uvicorn train_agent:app --app-dir /tmp/studio-train-agent --host 0.0.0.0 --port 8189
+"""
+
+
 def _is_official_runpod_comfy_image(image: str) -> bool:
     low = (image or "").strip().lower()
     return low.startswith("runpod/comfyui") or low.startswith("docker.io/runpod/comfyui")
+
+
+def _is_train_image(image: str) -> bool:
+    low = (image or "").strip().lower()
+    return "aitoolkit" in low or "ai-toolkit" in low
+
+
+def _build_train_boot_injection(
+    *,
+    network_volume_path: str | None = None,
+) -> tuple[dict[str, str], list[str], list[str]]:
+    agent_b64 = base64.b64encode(_TRAIN_AGENT_FILE.read_bytes()).decode("ascii")
+    env_extra: dict[str, str] = {"TRAIN_AGENT_B64": agent_b64}
+    if network_volume_path and network_volume_path.strip():
+        env_extra["USE_NETWORK_VOLUME"] = "1"
+        env_extra["NETWORK_VOLUME_PATH"] = network_volume_path.strip()
+    return env_extra, ["/bin/bash", "-c"], [_TRAIN_BOOT_SCRIPT]
 
 
 def _build_fast_boot_injection(
@@ -269,7 +334,7 @@ def launch_pod_from_template(
         idle_terminate_minutes=int(tpl.get("idle_terminate_minutes") or 0),
         mirror_to_hf_private=bool(tpl.get("mirror_to_hf_private", True)),
         image_override=tpl.get("image_override"),
-        name=f"tpl-{tpl['id']}"[:64],
+        name=(tpl["id"] if str(tpl["id"]).startswith("tpl-") else f"tpl-{tpl['id']}")[:64],
         auto_fallback=bool(tpl.get("auto_fallback", True)),
         max_fallback_price_usd=float(tpl.get("max_fallback_price_usd") or 0.75),
         include_krita_common=bool(tpl.get("include_krita", False)),
@@ -439,21 +504,11 @@ def launch_pod_session(
     )
 
     agent_token = secrets.token_urlsafe(24)
-    manifest = build_bootstrap_manifest(
-        preset,
-        loras,
-        hf_private_repo=settings.hf_private_repo,
-        mirror_to_hf_private=request.mirror_to_hf_private,
-        include_krita_common=include_krita_common,
-    )
-    manifest_b64 = base64.b64encode(json.dumps(manifest).encode("utf-8")).decode("ascii")
-
     now_dt = datetime.now(timezone.utc)
     stop_at = (now_dt + timedelta(minutes=auto_stop_min)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     env: dict[str, str] = {
         "POD_AGENT_TOKEN": agent_token,
-        "BOOTSTRAP_MANIFEST_B64": manifest_b64,
         "HF_XET_HIGH_PERFORMANCE": "1",
     }
     if settings.civitai_api_key:
@@ -466,12 +521,26 @@ def launch_pod_session(
     client = runpod_client or RunPodClient(settings.runpod_api_key, settings.runpod_api_base)
     entrypoint: list[str] | None = None
     cmd: list[str] | None = None
-    if _is_official_runpod_comfy_image(image):
-        fb_env, entrypoint, cmd = _build_fast_boot_injection(
-            include_krita_nodes=include_krita_nodes,
+    if _is_train_image(image):
+        tb_env, entrypoint, cmd = _build_train_boot_injection(
             network_volume_path=(net_vol_path if net_vol_id else None),
         )
-        env.update(fb_env)
+        env.update(tb_env)
+    else:
+        manifest = build_bootstrap_manifest(
+            preset,
+            loras,
+            hf_private_repo=settings.hf_private_repo,
+            mirror_to_hf_private=request.mirror_to_hf_private,
+            include_krita_common=include_krita_common,
+        )
+        env["BOOTSTRAP_MANIFEST_B64"] = base64.b64encode(json.dumps(manifest).encode("utf-8")).decode("ascii")
+        if _is_official_runpod_comfy_image(image):
+            fb_env, entrypoint, cmd = _build_fast_boot_injection(
+                include_krita_nodes=include_krita_nodes,
+                network_volume_path=(net_vol_path if net_vol_id else None),
+            )
+            env.update(fb_env)
 
     tried: list[dict[str, Any]] = []
     created: dict[str, Any] | None = None
