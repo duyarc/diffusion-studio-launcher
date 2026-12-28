@@ -320,3 +320,96 @@ def test_auto_fallback_success_and_no_gpu_error(tmp_path: Path) -> None:
     assert len(err.tried) == 2
     assert any(g["gpu_id"] == "NVIDIA H200" for g in err.available_gpus)
 
+
+def test_mirror_path_persisted_for_preset_and_reused(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    init_db(settings.db_path)
+
+    from backend.db import create_pod_session, get_preset, upsert_preset, utc_now_iso
+    from backend.services.pod_orchestrator import build_bootstrap_manifest, get_pod_live_status
+
+    upsert_preset(
+        settings.db_path,
+        {
+            "id": "custom-ckpt-test",
+            "name": "Custom Checkpoint",
+            "base_model": "MOSS Image",
+            "files": [
+                {
+                    "source": "civitai",
+                    "target_folder": "diffusion_models",
+                    "filename": "custom_int8.safetensors",
+                    "civitai_version_id": 555,
+                }
+            ],
+        },
+    )
+    now = utc_now_iso()
+    create_pod_session(
+        settings.db_path,
+        {
+            "pod_id": "pod-mirror-1",
+            "name": "mirror-test",
+            "gpu_id": "NVIDIA GeForce RTX 4090",
+            "cloud": "COMMUNITY",
+            "hourly_rate_usd": 0.34,
+            "preset_id": "custom-ckpt-test",
+            "preset_name": "Custom Checkpoint",
+            "agent_token": "tok-m",
+            "comfy_url": "https://pod-mirror-1-8188.proxy.runpod.net",
+            "agent_url": "https://pod-mirror-1-8189.proxy.runpod.net",
+            "status": "syncing_models",
+            "disk_gb": 45,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 5,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+
+    def agent_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"ok": True, "comfy_ready": True, "active_jobs": 0})
+        if request.url.path == "/jobs":
+            return httpx.Response(
+                200,
+                json={
+                    "jobs": [
+                        {
+                            "job_id": "j1",
+                            "status": "done",
+                            "items": [
+                                {
+                                    "target_folder": "diffusion_models",
+                                    "filename": "custom_int8.safetensors",
+                                    "status": "done",
+                                    "mirrored_hf_path": "diffusion_models/custom_int8.safetensors",
+                                }
+                            ],
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"models": []})
+
+    rp_client = RunPodClient(
+        api_key="rp_secret",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"id": "pod-mirror-1", "status": "RUNNING"})),
+    )
+    get_pod_live_status(
+        settings,
+        "pod-mirror-1",
+        runpod_client=rp_client,
+        agent_transport=httpx.MockTransport(agent_handler),
+    )
+
+    preset = get_preset(settings.db_path, "custom-ckpt-test")
+    assert preset is not None
+    assert preset["files"][0]["mirrored_hf_path"] == "diffusion_models/custom_int8.safetensors"
+
+    # Next session bootstrap manifest automatically pulls from HF Private!
+    manifest = build_bootstrap_manifest(preset, [], hf_private_repo="alice/models", mirror_to_hf_private=False)
+    assert manifest["items"][0]["source"] == "hf_private"
+    assert manifest["items"][0]["repo_id"] == "alice/models"
+    assert manifest["items"][0]["repo_filename"] == "diffusion_models/custom_int8.safetensors"
+

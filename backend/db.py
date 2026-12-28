@@ -415,6 +415,32 @@ def delete_preset(db_path: Path, preset_id: str) -> bool:
         return cur.rowcount > 0
 
 
+def update_preset_file_mirror_path(
+    db_path: Path,
+    preset_id: str,
+    filename: str,
+    mirrored_hf_path: str,
+) -> bool:
+    """Persist mirrored HF Private repo path on matching file inside a preset's files_json."""
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT files_json FROM presets WHERE id = ?", (preset_id,)).fetchone()
+        if not row:
+            return False
+        files = json.loads(row["files_json"])
+        changed = False
+        for f in files:
+            if f.get("filename") == filename and f.get("mirrored_hf_path") != mirrored_hf_path:
+                f["mirrored_hf_path"] = mirrored_hf_path
+                changed = True
+        if changed:
+            conn.execute(
+                "UPDATE presets SET files_json = ? WHERE id = ?",
+                (json.dumps(files), preset_id),
+            )
+            conn.commit()
+        return changed
+
+
 def _row_to_lora(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": int(row["id"]),
@@ -492,6 +518,16 @@ def update_lora_mirror_path(db_path: Path, lora_id: int, mirrored_hf_path: str) 
             (mirrored_hf_path, lora_id),
         )
         conn.commit()
+
+
+def update_lora_mirror_by_filename(db_path: Path, filename: str, mirrored_hf_path: str) -> bool:
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE saved_loras SET mirrored_hf_path = ? WHERE filename = ? AND (mirrored_hf_path IS NULL OR mirrored_hf_path != ?)",
+            (mirrored_hf_path, filename, mirrored_hf_path),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def delete_lora(db_path: Path, lora_id: int) -> bool:

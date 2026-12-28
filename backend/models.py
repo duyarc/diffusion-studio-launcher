@@ -19,6 +19,7 @@ class ModelFileSpec(BaseModel):
     size_label: str | None = None
     mirror_to_hf_private: bool = False
     mirror_path_in_repo: str | None = None
+    mirrored_hf_path: str | None = None
 
 
 class PresetCreateRequest(BaseModel):

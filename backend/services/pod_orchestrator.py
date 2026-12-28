@@ -19,8 +19,10 @@ from backend.db import (
     get_pod_session,
     get_preset,
     list_pod_sessions,
+    update_lora_mirror_by_filename,
     update_lora_mirror_path,
     update_pod_session,
+    update_preset_file_mirror_path,
     utc_now_iso,
 )
 from backend.models import HotLoadLoraRequest, PodLaunchRequest
@@ -398,13 +400,23 @@ def get_pod_live_status(
     except Exception:
         agent_reachable = False
 
-    # Sync newly completed HF mirrors back to local saved_loras catalog
+    # Sync newly completed HF mirrors back to local presets / saved_loras catalog
     if jobs and settings.hf_private_repo:
         for job in jobs:
             for item in job.get("items") or []:
                 mp = item.get("mirrored_hf_path")
-                if mp and item.get("target_folder") == "loras":
-                    pass  # Mirror path saved immediately when invoked via hot_load_lora
+                fname = item.get("filename")
+                if not mp or not fname:
+                    continue
+                if item.get("target_folder") == "loras":
+                    update_lora_mirror_by_filename(settings.db_path, fname, mp)
+                else:
+                    update_preset_file_mirror_path(
+                        settings.db_path,
+                        session["preset_id"],
+                        fname,
+                        mp,
+                    )
 
     if runpod_status in ("EXITED", "STOPPED"):
         stage = "stopped"

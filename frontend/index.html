@@ -737,6 +737,7 @@
       const container = $("preset-list");
       container.innerHTML = state.presets.map((p) => {
         const sel = p.id === state.selectedPresetId ? "selected" : "";
+        const hasHfMirror = (p.files || []).some((f) => !!f.mirrored_hf_path);
         return `
           <div class="preset-item ${sel}" onclick="selectPreset('${esc(p.id)}')">
             <div class="preset-top">
@@ -748,6 +749,7 @@
               <div style="display:flex;flex-wrap:wrap;gap:5px;">
                 <span class="badge">${p.files.length} files</span>
                 <span class="badge">~${p.estimated_vram_gb} GB VRAM</span>
+                ${hasHfMirror ? `<span class="badge" style="border-color:rgba(46,204,113,0.45);color:#b7f2cf;">HF Cached</span>` : ""}
                 ${p.is_builtin ? "" : `<span class="badge">Custom</span>`}
               </div>
               ${p.is_builtin ? "" : `<button class="btn-danger btn-sm" style="padding:2px 7px;font-size:11px;" onclick="event.stopPropagation();removePreset('${esc(p.id)}')">Xóa</button>`}
