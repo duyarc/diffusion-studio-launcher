@@ -65,6 +65,7 @@ def test_build_moss_aitoolkit_yaml_structure() -> None:
     assert defaults.sample_every == 250
     assert defaults.lr == 2e-4
     assert defaults.lora_rank == 32
+    assert defaults.quantize_type == "convrot8"
 
     raw = build_moss_aitoolkit_yaml(
         run_name="trieudang_moss",
@@ -88,13 +89,29 @@ def test_build_moss_aitoolkit_yaml_structure() -> None:
     assert proc["trigger_word"] == "trieudang"
     assert proc["network"]["type"] == "lora"
     assert proc["network"]["linear"] == 16
+    assert proc["network"]["network_kwargs"]["ignore_if_contains"] == ["layers.22."]
     assert proc["datasets"][0]["cache_text_embeddings"] is True
     assert proc["train"]["train_text_encoder"] is False
     assert proc["train"]["noise_scheduler"] == "flowmatch"
+    assert proc["train"]["timestep_type"] == "shift"
     assert proc["model"]["arch"] == "moss_image"
     assert proc["model"]["qtype"] == "qfloat8"
+    assert proc["model"]["qtype_te"] == "qfloat8"
+    assert proc["model"]["model_kwargs"]["uncond_skip_layers"] == [22]
+    assert proc["sample"]["guidance_scale"] == 3.0
+    assert proc["sample"]["sample_steps"] == 30
     assert len(proc["sample"]["prompts"]) == 3
     assert all("trieudang, young woman" in p for p in proc["sample"]["prompts"])
+
+    # Default quantize uses convrot8 for both DiT and Qwen3.5 TE
+    raw_def = build_moss_aitoolkit_yaml(
+        run_name="def_run",
+        trigger_word="tok",
+        dataset_dir="/tmp/ds",
+    )
+    m_def = yaml.safe_load(raw_def)["config"]["process"][0]["model"]
+    assert m_def["qtype"] == "convrot8"
+    assert m_def["qtype_te"] == "convrot8"
 
     # Empty quantize omits qtype key
     raw_bf16 = build_moss_aitoolkit_yaml(
@@ -538,10 +555,33 @@ def test_poll_train_job_registers_cloud_auto_published_lora(tmp_path: Path) -> N
                     "samples": [],
                     "auto_published": {
                         "filename": "trieudang_moss.safetensors",
-                        "step": 1200,
-                        "mirrored_hf_path": "loras/trieudang_moss_step1200.safetensors",
-                        "sha256": "deadbeef",
+                        "step": 1500,
+                        "mirrored_hf_path": "loras/trieudang_moss_step1500.safetensors",
+                        "sha256": "deadbeef3",
                         "size_bytes": 555,
+                        "all_uploaded": [
+                            {
+                                "filename": "trieudang_moss_000001000.safetensors",
+                                "step": 1000,
+                                "mirrored_hf_path": "loras/trieudang_moss_step1000.safetensors",
+                                "sha256": "deadbeef1",
+                                "size_bytes": 500,
+                            },
+                            {
+                                "filename": "trieudang_moss_000001250.safetensors",
+                                "step": 1250,
+                                "mirrored_hf_path": "loras/trieudang_moss_step1250.safetensors",
+                                "sha256": "deadbeef2",
+                                "size_bytes": 525,
+                            },
+                            {
+                                "filename": "trieudang_moss.safetensors",
+                                "step": 1500,
+                                "mirrored_hf_path": "loras/trieudang_moss_step1500.safetensors",
+                                "sha256": "deadbeef3",
+                                "size_bytes": 555,
+                            },
+                        ],
                     },
                 },
             )
@@ -549,8 +589,12 @@ def test_poll_train_job_registers_cloud_auto_published_lora(tmp_path: Path) -> N
 
     polled = poll_train_job(s, "tr_cloud", agent_transport=httpx.MockTransport(agent_handler))
     assert polled["status"] == "completed"
-    assert polled["saved_step"] == 1200
+    assert polled["saved_step"] == 1500
     assert polled["saved_lora_id"] is not None
     loras = list_loras(s.db_path)
-    assert len(loras) == 1
-    assert loras[0]["filename"] == "trieudang_moss_step1200.safetensors"
+    assert len(loras) == 3
+    assert {l["filename"] for l in loras} == {
+        "trieudang_moss_step1000.safetensors",
+        "trieudang_moss_step1250.safetensors",
+        "trieudang_moss_step1500.safetensors",
+    }

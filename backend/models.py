@@ -328,7 +328,7 @@ class TrainStartRequest(BaseModel):
     lr: float = Field(default=2e-4, gt=1e-6, lt=1e-2)
     lora_rank: int = Field(default=32, ge=4, le=128)
     resolution: int = Field(default=1024, ge=512, le=1536)
-    quantize_type: Literal["qfloat8", "convrot8", ""] = "qfloat8"
+    quantize_type: Literal["qfloat8", "convrot8", ""] = "convrot8"
     pod_id: str | None = None
 
 

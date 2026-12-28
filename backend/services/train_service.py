@@ -22,6 +22,7 @@ from backend.db import (
     get_dataset,
     get_pod_session,
     get_train_job,
+    list_loras,
     list_pod_sessions,
     list_train_jobs,
     update_train_job,
@@ -64,7 +65,7 @@ def build_moss_aitoolkit_yaml(
     lr: float = 2e-4,
     lora_rank: int = 32,
     resolution: int = 1024,
-    quantize_type: str = "qfloat8",
+    quantize_type: str = "convrot8",
     subject_class: str = "",
 ) -> str:
     """Build verified ostris/ai-toolkit YAML config for arch=moss_image."""
@@ -89,8 +90,11 @@ def build_moss_aitoolkit_yaml(
         "arch": "moss_image",
         "quantize": bool(quantize_type),
         "quantize_te": True,
-        "qtype_te": "qfloat8",
+        "qtype_te": "convrot8" if quantize_type == "convrot8" else "qfloat8",
         "low_vram": True,
+        "model_kwargs": {
+            "uncond_skip_layers": [22],
+        },
     }
     if quantize_type:
         model_cfg["qtype"] = quantize_type
@@ -110,6 +114,9 @@ def build_moss_aitoolkit_yaml(
                         "type": "lora",
                         "linear": int(lora_rank),
                         "linear_alpha": int(lora_rank),
+                        "network_kwargs": {
+                            "ignore_if_contains": ["layers.22."],
+                        },
                     },
                     "save": {
                         "dtype": "bf16",
@@ -137,6 +144,7 @@ def build_moss_aitoolkit_yaml(
                         "cache_text_embeddings": True,
                         "gradient_checkpointing": True,
                         "noise_scheduler": "flowmatch",
+                        "timestep_type": "shift",
                         "optimizer": "adamw8bit",
                         "lr": float(lr),
                         "dtype": "bf16",
@@ -151,8 +159,8 @@ def build_moss_aitoolkit_yaml(
                         "neg": "",
                         "seed": 42,
                         "walk_seed": True,
-                        "guidance_scale": 3.5,
-                        "sample_steps": 24,
+                        "guidance_scale": 3.0,
+                        "sample_steps": 30,
                     },
                 }
             ],
@@ -429,25 +437,45 @@ def poll_train_job(
                     updates["finished_at"] = utc_now_iso()
                 auto_pub = st.get("auto_published")
                 if isinstance(auto_pub, dict) and auto_pub.get("mirrored_hf_path") and job.get("saved_lora_id") is None:
-                    uploaded_path = str(auto_pub["mirrored_hf_path"])
-                    step_num = int(auto_pub.get("step") or st.get("current_step") or job.get("steps") or 0)
-                    lora = create_lora(
-                        settings.db_path,
-                        {
-                            "name": f"{job['lora_name']} (step {step_num})",
-                            "base_model": "MOSS Image",
-                            "source": "hf_private",
-                            "hf_repo_id": settings.hf_private_repo,
-                            "hf_filename": uploaded_path,
-                            "filename": Path(uploaded_path).name,
-                            "sha256": auto_pub.get("sha256"),
-                            "size_bytes": auto_pub.get("size_bytes"),
-                            "trigger_words": [job["trigger_word"]],
-                            "mirrored_hf_path": uploaded_path,
-                        },
-                    )
-                    updates["saved_lora_id"] = int(lora["id"])
-                    updates["saved_step"] = step_num
+                    raw_entries = auto_pub.get("all_uploaded")
+                    entries = [e for e in raw_entries if isinstance(e, dict) and e.get("mirrored_hf_path")] if isinstance(raw_entries, list) else []
+                    if not entries:
+                        entries = [auto_pub]
+                    existing_by_path = {
+                        (r.get("mirrored_hf_path") or "").strip(): r
+                        for r in list_loras(settings.db_path)
+                        if (r.get("mirrored_hf_path") or "").strip()
+                    }
+                    last_lora_id: int | None = None
+                    last_step_num = 0
+                    for entry in entries:
+                        uploaded_path = str(entry["mirrored_hf_path"]).strip()
+                        step_num = int(entry.get("step") or st.get("current_step") or job.get("steps") or 0)
+                        if uploaded_path in existing_by_path:
+                            lora = existing_by_path[uploaded_path]
+                        else:
+                            lora = create_lora(
+                                settings.db_path,
+                                {
+                                    "name": f"{job['lora_name']} (step {step_num})",
+                                    "base_model": "MOSS Image",
+                                    "source": "hf_private",
+                                    "hf_repo_id": settings.hf_private_repo,
+                                    "hf_filename": uploaded_path,
+                                    "filename": Path(uploaded_path).name,
+                                    "sha256": entry.get("sha256"),
+                                    "size_bytes": entry.get("size_bytes"),
+                                    "trigger_words": [job["trigger_word"]],
+                                    "mirrored_hf_path": uploaded_path,
+                                },
+                            )
+                            existing_by_path[uploaded_path] = lora
+                        if step_num >= last_step_num:
+                            last_step_num = step_num
+                            last_lora_id = int(lora["id"])
+                    if last_lora_id is not None:
+                        updates["saved_lora_id"] = last_lora_id
+                        updates["saved_step"] = last_step_num
                 job = update_train_job(settings.db_path, job_id, **updates) or job
                 logs_tail = list(st.get("logs_tail") or [])
                 elapsed_s = float(st.get("elapsed_s") or elapsed_s)

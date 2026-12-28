@@ -301,19 +301,31 @@ class _TrainRunner:
                 with self._lock:
                     self.logs.append("[auto-publish] No checkpoints found to upload.")
                 return
-            latest = ckpts[-1]
-            repo_path = f"{hf_prefix.strip().rstrip('/')}_step{latest['step']}.safetensors".lstrip("/")
-            with self._lock:
-                self.logs.append(f"[auto-publish] Uploading {latest['filename']} -> {repo_path} ...")
-            meta = _upload_checkpoint_to_hf(run_name, latest["filename"], repo_path)
-            with self._lock:
-                self.auto_published = {
-                    "filename": latest["filename"],
-                    "step": int(latest["step"]),
-                    **meta,
-                }
-                self.logs.append(f"[auto-publish] Uploaded successfully -> {repo_path}")
-                self.last_activity_ts = time.monotonic()
+            targets = ckpts[-3:]
+            uploaded: list[dict[str, Any]] = []
+            for ck in targets:
+                repo_path = f"{hf_prefix.strip().rstrip('/')}_step{ck['step']}.safetensors".lstrip("/")
+                with self._lock:
+                    self.logs.append(f"[auto-publish] Uploading {ck['filename']} -> {repo_path} ...")
+                try:
+                    meta = _upload_checkpoint_to_hf(run_name, ck["filename"], repo_path)
+                    uploaded.append(
+                        {
+                            "filename": ck["filename"],
+                            "step": int(ck["step"]),
+                            **meta,
+                        }
+                    )
+                    with self._lock:
+                        self.logs.append(f"[auto-publish] Uploaded successfully -> {repo_path}")
+                        self.last_activity_ts = time.monotonic()
+                except Exception as exc:
+                    with self._lock:
+                        self.logs.append(f"[auto-publish] Failed {ck['filename']}: {exc}")
+            if uploaded:
+                with self._lock:
+                    self.auto_published = {**uploaded[-1], "all_uploaded": uploaded}
+                    self.last_activity_ts = time.monotonic()
         except Exception as exc:
             with self._lock:
                 self.logs.append(f"[auto-publish] Failed: {exc}")
