@@ -24,12 +24,18 @@ from backend.db import (
     update_dataset_image,
 )
 from backend.models import (
+    DatasetAutoCaptionRequest,
     DatasetCreateRequest,
     DatasetGenerateRequest,
     DatasetImageOut,
     DatasetImagePatchRequest,
     DatasetOut,
     DatasetPatchRequest,
+)
+from backend.services.caption_service import (
+    cancel_caption_job,
+    get_caption_job_status,
+    start_dataset_auto_caption,
 )
 from backend.services.dataset_service import (
     SHOT_PACKS,
@@ -331,6 +337,39 @@ def api_generate_dataset(
 def api_cancel_dataset_generation(dataset_id: str) -> dict[str, Any]:
     ok = cancel_dataset_job(dataset_id)
     return {"ok": ok, "job": get_dataset_job_status(dataset_id)}
+
+
+@router.post("/{dataset_id}/auto-caption")
+def api_auto_caption_dataset(
+    dataset_id: str,
+    payload: DatasetAutoCaptionRequest | None = None,
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    body = payload or DatasetAutoCaptionRequest()
+    try:
+        return start_dataset_auto_caption(
+            settings,
+            dataset_id,
+            only_selected=body.only_selected,
+            image_ids=body.image_ids,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/{dataset_id}/auto-caption/status")
+def api_auto_caption_status(dataset_id: str) -> dict[str, Any]:
+    return {"job": get_caption_job_status(dataset_id)}
+
+
+@router.post("/{dataset_id}/auto-caption/cancel")
+def api_auto_caption_cancel(dataset_id: str) -> dict[str, Any]:
+    ok = cancel_caption_job(dataset_id)
+    return {"ok": ok, "job": get_caption_job_status(dataset_id)}
 
 
 @router.post("/{dataset_id}/images/{image_id}/regenerate", response_model=DatasetImageOut)

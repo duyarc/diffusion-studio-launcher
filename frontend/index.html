@@ -1842,6 +1842,7 @@
 
           <div class="ds-bottom">
             <input id="ds-caption-input" type="text" placeholder="Bấm chọn 1 ảnh để xem / sửa caption..." disabled onkeydown="if(event.key==='Enter'){this.blur();}" onblur="saveFocusedCaption()" />
+            <button id="btn-ds-autocap" class="btn-sm" type="button" style="white-space:nowrap;" title="Tự mô tả quần áo, kiểu tóc, phụ kiện &amp; nền vào file .txt bằng Vision AI (HF)" onclick="startOrCancelAutoCaption()">✦ Tự ghi caption</button>
             <button id="btn-ds-export" class="btn-primary btn-sm" style="white-space:nowrap;" onclick="exportAndGoTrain()">Chuyển sang Train →</button>
           </div>
         </div>
@@ -2408,6 +2409,8 @@
       dsFilter: "all",
       focusedImageId: null,
       dsPollTimer: null,
+      captionJob: null,
+      capPollTimer: null,
       faceLandmarker: null,
       faceLandmarkerFailed: false,
       humanDetector: null,
@@ -3605,6 +3608,8 @@
 
     async function selectDataset(id) {
       stopDsPolling();
+      stopCaptionPolling();
+      state.captionJob = null;
       if (!id) {
         state.currentDatasetId = null;
         state.currentDataset = null;
@@ -3627,6 +3632,14 @@
         if (state.datasetJob && ["running", "cancelling"].includes(state.datasetJob.status)) {
           startDsPolling();
         }
+        try {
+          const capRes = await api(`/api/datasets/${encodeURIComponent(id)}/auto-caption/status`);
+          state.captionJob = capRes.job || null;
+          renderAutoCaptionButton();
+          if (state.captionJob && ["running", "cancelling"].includes(state.captionJob.status)) {
+            startCaptionPolling();
+          }
+        } catch {}
       } catch (e) {
         showToast(e.message, true);
       }
@@ -3712,6 +3725,7 @@
       if (menuBtn) menuBtn.disabled = !ds;
       if (!ds) closeDatasetMenu();
       $("btn-ds-export").disabled = !ds || !state.datasetImages.some((im) => im.is_selected);
+      renderAutoCaptionButton();
 
       // Triage summary from source images
       const sources = state.datasetImages.filter((im) => im.kind === "source");
@@ -4396,6 +4410,76 @@
     })();
 
     // Dataset Generation Polling
+    function renderAutoCaptionButton() {
+      const btn = $("btn-ds-autocap");
+      if (!btn) return;
+      const job = state.captionJob;
+      const isRunning = job && ["running", "cancelling"].includes(job.status);
+      if (isRunning) {
+        btn.disabled = false;
+        btn.textContent = job.status === "cancelling"
+          ? "Đang huỷ..."
+          : `Đang ghi ${job.completed || 0}/${job.total || 0}...`;
+      } else {
+        btn.textContent = "✦ Tự ghi caption";
+        btn.disabled = !state.currentDataset || !state.datasetImages.some((im) => im.is_selected);
+      }
+    }
+    function startCaptionPolling() {
+      stopCaptionPolling();
+      state.capPollTimer = setInterval(pollAutoCaption, 1800);
+    }
+    function stopCaptionPolling() {
+      if (state.capPollTimer) { clearInterval(state.capPollTimer); state.capPollTimer = null; }
+    }
+    async function pollAutoCaption() {
+      const dsId = state.currentDatasetId;
+      if (!dsId) return stopCaptionPolling();
+      try {
+        const res = await api(`/api/datasets/${encodeURIComponent(dsId)}/auto-caption/status`);
+        const job = res.job || null;
+        state.captionJob = job;
+        renderAutoCaptionButton();
+        if (!job || !["running", "cancelling"].includes(job.status)) {
+          stopCaptionPolling();
+          await selectDataset(dsId);
+          if (job?.status === "done") {
+            showToast(`Đã tự ghi caption cho ${job.completed}/${job.total} ảnh.`);
+          } else if (job?.status === "cancelled") {
+            showToast(`Đã huỷ tự ghi caption (${job.completed}/${job.total} ảnh đã cập nhật).`);
+          } else if (job?.status === "error") {
+            showToast(job.error || "Tự ghi caption thất bại.", true);
+          }
+        }
+      } catch {
+        stopCaptionPolling();
+      }
+    }
+    async function startOrCancelAutoCaption() {
+      const dsId = state.currentDatasetId;
+      if (!dsId) return;
+      const isRunning = state.captionJob && ["running", "cancelling"].includes(state.captionJob.status);
+      if (isRunning) {
+        try {
+          const res = await api(`/api/datasets/${encodeURIComponent(dsId)}/auto-caption/cancel`, { method: "POST" });
+          state.captionJob = res.job || null;
+          renderAutoCaptionButton();
+        } catch (e) { showToast(e.message, true); }
+        return;
+      }
+      try {
+        const job = await api(`/api/datasets/${encodeURIComponent(dsId)}/auto-caption`, {
+          method: "POST",
+          body: JSON.stringify({ only_selected: true }),
+        });
+        state.captionJob = job;
+        renderAutoCaptionButton();
+        startCaptionPolling();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
     function startDsPolling() {
       stopDsPolling();
       state.dsPollTimer = setInterval(pollDatasetJob, 2500);

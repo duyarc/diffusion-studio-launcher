@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     civitai_api_key: str = ""
     hf_token: str = ""
     hf_private_repo: str = ""
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
 
     app_host: str = "127.0.0.1"
     app_port: int = 8780

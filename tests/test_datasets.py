@@ -32,6 +32,7 @@ def _settings(tmp_path: Path) -> Settings:
         db_path=tmp_path / "studio.db",
         runpod_api_key="rp_key",
         runpod_default_image="runpod/comfyui:latest",
+        hf_token="hf_test_token",
     )
 
 
@@ -261,5 +262,163 @@ def test_dataset_batch_generation_and_regenerate(tmp_path: Path) -> None:
         assert regen["filename"] == gen_imgs[0]["filename"]
         assert regen["seed"] is not None
         assert regen["seed"] != old_seed or prompt_counter["n"] >= 3
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_clean_vlm_caption_and_auto_caption_fallback(tmp_path: Path) -> None:
+    from backend.services.caption_service import clean_vlm_caption, start_dataset_auto_caption
+
+    cleaned = clean_vlm_caption(
+        "<think>analyzing image</think>\n\"trieudang, young woman, wearing a white linen shirt, black ribbon bow in hair, cafe background.\"",
+        "trieudang",
+        "young woman",
+    )
+    assert cleaned == "trieudang, young woman, wearing a white linen shirt, black ribbon bow in hair, cafe background"
+
+    settings = _settings(tmp_path)
+    init_db(settings.db_path)
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        client = TestClient(app)
+        ds_id = client.post(
+            "/api/datasets",
+            json={"name": "Cap Test", "trigger_word": "trieudang", "subject_class": "young woman"},
+        ).json()["id"]
+        up = client.post(
+            f"/api/datasets/{ds_id}/upload",
+            files=[
+                ("files", ("sel.png", TINY_PNG, "image/png")),
+                ("files", ("unsel.png", TINY_PNG, "image/png")),
+            ],
+            data={"metadata_json": json.dumps([{"is_selected": True}, {"is_selected": False}])},
+        )
+        assert up.status_code == 200
+        imgs = up.json()
+
+        seen_models: list[str] = []
+
+        def vlm_handler(req: httpx.Request) -> httpx.Response:
+            body = json.loads(req.content.decode("utf-8"))
+            model_id = body["model"]
+            seen_models.append(model_id)
+            assert req.headers.get("Authorization") == "Bearer hf_test_token"
+            if model_id == "Qwen/Qwen3-VL-8B-Instruct":
+                return httpx.Response(503, text="busy")
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "close-up portrait wearing a black lace vest over white blouse, black ribbon bow in hair, soft window light"
+                            }
+                        }
+                    ]
+                },
+            )
+
+        job = start_dataset_auto_caption(
+            settings,
+            ds_id,
+            only_selected=True,
+            transport=httpx.MockTransport(vlm_handler),
+            sync_for_test=True,
+        )
+        assert job["status"] == "done"
+        assert job["completed"] == 1
+        assert job["failed"] == 0
+        assert job["model_used"] == "google/gemma-3-12b-it"
+        assert seen_models == ["Qwen/Qwen3-VL-8B-Instruct", "google/gemma-3-12b-it"]
+
+        detail = client.get(f"/api/datasets/{ds_id}").json()
+        by_id = {im["id"]: im for im in detail["images"]}
+        expected = "trieudang, young woman, close-up portrait wearing a black lace vest over white blouse, black ribbon bow in hair, soft window light"
+        assert by_id[imgs[0]["id"]]["caption"] == expected
+        txt_sel = dataset_images_dir(settings.db_path, ds_id) / (Path(imgs[0]["filename"]).stem + ".txt")
+        assert txt_sel.read_text(encoding="utf-8") == expected
+        # Unselected image left unchanged
+        assert by_id[imgs[1]["id"]]["caption"] != expected
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_auto_caption_gemini_priority_and_model_fallback(tmp_path: Path) -> None:
+    from backend.services.caption_service import start_dataset_auto_caption
+
+    settings = Settings(
+        db_path=tmp_path / "studio.db",
+        runpod_api_key="rp_key",
+        hf_token="hf_unused",
+        gemini_api_key="gem_test_key",
+        gemini_model="gemini-3.5-flash-lite",
+    )
+    init_db(settings.db_path)
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        client = TestClient(app)
+        ds_id = client.post(
+            "/api/datasets",
+            json={"name": "Gem Cap", "trigger_word": "trieudang", "subject_class": "young woman"},
+        ).json()["id"]
+        up = client.post(
+            f"/api/datasets/{ds_id}/upload",
+            files=[
+                ("files", ("sel.png", TINY_PNG, "image/png")),
+                ("files", ("unsel.png", TINY_PNG, "image/png")),
+            ],
+            data={"metadata_json": json.dumps([{"is_selected": True}, {"is_selected": False}])},
+        )
+        assert up.status_code == 200
+        imgs = up.json()
+
+        called_urls: list[str] = []
+
+        def gem_handler(req: httpx.Request) -> httpx.Response:
+            called_urls.append(str(req.url))
+            assert req.headers.get("x-goog-api-key") == "gem_test_key"
+            assert "gem_test_key" not in str(req.url)
+            body = json.loads(req.content.decode("utf-8"))
+            parts = body["contents"][0]["parts"]
+            assert parts[0]["inline_data"]["mime_type"] == "image/png"
+            if "gemini-3.5-flash-lite" in str(req.url):
+                return httpx.Response(404, text="model not found")
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": "medium shot wearing an olive turtleneck sweater, long dark hair tucked behind ear, soft window daylight, stone wall background"
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+
+        job = start_dataset_auto_caption(
+            settings,
+            ds_id,
+            only_selected=True,
+            transport=httpx.MockTransport(gem_handler),
+            sync_for_test=True,
+        )
+        assert job["status"] == "done"
+        assert job["completed"] == 1
+        assert job["failed"] == 0
+        assert job["model_used"] == "gemini-2.5-flash"
+        assert len(called_urls) == 2
+
+        detail = client.get(f"/api/datasets/{ds_id}").json()
+        by_id = {im["id"]: im for im in detail["images"]}
+        expected = "trieudang, young woman, medium shot wearing an olive turtleneck sweater, long dark hair tucked behind ear, soft window daylight, stone wall background"
+        assert by_id[imgs[0]["id"]]["caption"] == expected
+        txt_sel = dataset_images_dir(settings.db_path, ds_id) / (Path(imgs[0]["filename"]).stem + ".txt")
+        assert txt_sel.read_text(encoding="utf-8") == expected
+        assert by_id[imgs[1]["id"]]["caption"] != expected
     finally:
         app.dependency_overrides.clear()

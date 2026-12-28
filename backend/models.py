@@ -316,6 +316,11 @@ class DatasetGenerateRequest(BaseModel):
     cfg: float = Field(default=1.0, ge=1.0, le=10.0)
 
 
+class DatasetAutoCaptionRequest(BaseModel):
+    only_selected: bool = True
+    image_ids: list[int] | None = None
+
+
 class TrainStartRequest(BaseModel):
     dataset_id: str = Field(min_length=1, max_length=64)
     lora_name: str = Field(min_length=1, max_length=64)
