@@ -267,13 +267,14 @@ class _TrainRunner:
             auto_prefix: str | None = None
             auto_run_name: str | None = None
             auto_total_steps = 0
+            final_status = "completed"
             with self._lock:
-                self.finished_ts = time.time()
                 self.last_activity_ts = time.monotonic()
                 if self._cancel_requested:
+                    final_status = "cancelled"
                     self.status = "cancelled"
+                    self.finished_ts = time.time()
                 elif rc == 0:
-                    self.status = "completed"
                     if self.total_steps > 0:
                         self.current_step = self.total_steps
                     if self.auto_publish_hf_prefix and self.run_name:
@@ -281,12 +282,21 @@ class _TrainRunner:
                         auto_prefix = self.auto_publish_hf_prefix
                         auto_run_name = self.run_name
                         auto_total_steps = self.total_steps
+                    else:
+                        self.status = "completed"
+                        self.finished_ts = time.time()
                 else:
+                    final_status = "failed"
                     self.status = "failed"
+                    self.finished_ts = time.time()
                     tail = self.logs[-1] if self.logs else f"Exit code {rc}"
                     self.error = f"ai-toolkit exited ({rc}): {tail[:240]}"
             if should_auto_publish and auto_prefix and auto_run_name:
                 self._try_auto_publish(auto_run_name, auto_total_steps, auto_prefix)
+                with self._lock:
+                    self.status = final_status
+                    self.finished_ts = time.time()
+                    self.last_activity_ts = time.monotonic()
         except Exception as exc:
             with self._lock:
                 self.status = "failed"

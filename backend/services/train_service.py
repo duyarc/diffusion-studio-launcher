@@ -440,7 +440,7 @@ def poll_train_job(
                 if remote_status in ("completed", "failed", "cancelled") and not job.get("finished_at"):
                     updates["finished_at"] = utc_now_iso()
                 auto_pub = st.get("auto_published")
-                if isinstance(auto_pub, dict) and auto_pub.get("mirrored_hf_path") and job.get("saved_lora_id") is None:
+                if isinstance(auto_pub, dict) and auto_pub.get("mirrored_hf_path"):
                     raw_entries = auto_pub.get("all_uploaded")
                     entries = [e for e in raw_entries if isinstance(e, dict) and e.get("mirrored_hf_path")] if isinstance(raw_entries, list) else []
                     if not entries:
