@@ -150,3 +150,4 @@ def test_civitai_uses_token_query_param_and_filters_placeholders(tmp_path: Path,
     client = TestClient(agent.app)
     models = client.get("/models", headers={"Authorization": "Bearer tok-2"}).json()["models"]
     assert models == [{"folder": "loras", "filename": "real.safetensors", "size_bytes": 3}]
+    assert agent.resolve_safe_target("upscale_models", "2x.safetensors").name == "2x.safetensors"

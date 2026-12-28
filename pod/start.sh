@@ -12,6 +12,7 @@ mkdir -p "$HF_HOME" \
   "$COMFY_MODELS_DIR/text_encoders" \
   "$COMFY_MODELS_DIR/vae" \
   "$COMFY_MODELS_DIR/inpaint" \
+  "$COMFY_MODELS_DIR/upscale_models" \
   "$COMFY_MODELS_DIR/controlnet" \
   "$COMFY_MODELS_DIR/ipadapter" \
   "$COMFY_MODELS_DIR/clip_vision"

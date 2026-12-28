@@ -104,10 +104,10 @@ def test_launch_status_and_idle_watchdog(tmp_path: Path) -> None:
     assert sess["pod_id"] == "pod-xyz"
     assert "agent_token" not in sess
 
-    # Bootstrap manifest was encoded into Pod env
+    # Bootstrap manifest was encoded into Pod env (3 preset files + 3 Krita common models)
     manifest_raw = base64.b64decode(captured_create["env"]["BOOTSTRAP_MANIFEST_B64"]).decode("utf-8")
     manifest = json.loads(manifest_raw)
-    assert len(manifest["items"]) == 3
+    assert len(manifest["items"]) == 6
     assert manifest["refresh_comfy"] is True
 
     # Simulate ready Pod that has been idle for 360 seconds (> 5 min threshold)
@@ -481,4 +481,20 @@ def test_fast_boot_injection_and_moss_path_migration(tmp_path: Path) -> None:
     assert len(captured["cmd"]) == 1
     assert "POD_AGENT_B64" in captured["env"]
     assert "REFRESH_NODE_B64" in captured["env"]
+
+    # Confirm Krita common models toggle works
+    from backend.db import get_preset
+    from backend.services.pod_orchestrator import build_bootstrap_manifest
+    moss = get_preset(db_path, "moss-image-sft-int8")
+    assert moss is not None
+    with_k = build_bootstrap_manifest(moss, [], include_krita_common=True)
+    without_k = build_bootstrap_manifest(moss, [], include_krita_common=False)
+    names_k = {it["filename"] for it in with_k["items"]}
+    assert {
+        "MAT_Places512_G_fp16.safetensors",
+        "2x_DF2K_Redux_RealPLKSRLayerNorm_450k_fp16.safetensors",
+        "4x_DF2K_Redux_RealPLKSRLayerNorm_50k_fp16.safetensors",
+    }.issubset(names_k)
+    assert len(without_k["items"]) == 3
+    assert len(with_k["items"]) == 6
 

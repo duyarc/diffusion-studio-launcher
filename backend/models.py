@@ -123,6 +123,7 @@ class PodLaunchRequest(BaseModel):
     name: str | None = None
     auto_fallback: bool = True
     max_fallback_price_usd: float = Field(default=0.75, ge=0.1, le=10.0)
+    include_krita_common: bool = True
 
 
 class PodSessionOut(BaseModel):

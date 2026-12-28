@@ -28,6 +28,7 @@ ALLOWED_MODEL_FOLDERS: frozenset[str] = frozenset(
         "text_encoders",
         "vae",
         "inpaint",
+        "upscale_models",
         "controlnet",
         "ipadapter",
         "clip_vision",

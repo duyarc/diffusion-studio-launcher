@@ -58,6 +58,30 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _POD_AGENT_FILE = _PROJECT_ROOT / "pod" / "agent.py"
 _REFRESH_NODE_FILE = _PROJECT_ROOT / "pod" / "comfy_refresh_node" / "__init__.py"
 
+KRITA_COMMON_MODELS: list[dict[str, Any]] = [
+    {
+        "source": "hf_public",
+        "target_folder": "inpaint",
+        "filename": "MAT_Places512_G_fp16.safetensors",
+        "repo_id": "Acly/MAT",
+        "repo_filename": "MAT_Places512_G_fp16.safetensors",
+    },
+    {
+        "source": "hf_public",
+        "target_folder": "upscale_models",
+        "filename": "2x_DF2K_Redux_RealPLKSRLayerNorm_450k_fp16.safetensors",
+        "repo_id": "Acly/PLKSR",
+        "repo_filename": "2x_DF2K_Redux_RealPLKSRLayerNorm_450k_fp16.safetensors",
+    },
+    {
+        "source": "hf_public",
+        "target_folder": "upscale_models",
+        "filename": "4x_DF2K_Redux_RealPLKSRLayerNorm_50k_fp16.safetensors",
+        "repo_id": "Acly/PLKSR",
+        "repo_filename": "4x_DF2K_Redux_RealPLKSRLayerNorm_50k_fp16.safetensors",
+    },
+]
+
 _FAST_BOOT_SCRIPT = r"""set -euo pipefail
 export HF_XET_HIGH_PERFORMANCE=1
 export HF_HOME=/tmp/hf_cache
@@ -89,7 +113,7 @@ echo "[fast-boot] PY=$PY"
 mkdir -p /tmp/studio-agent "$HF_HOME" "$COMFY_DIR/custom_nodes/diffusion_studio_refresh" \
   "$COMFY_MODELS_DIR/diffusion_models" "$COMFY_MODELS_DIR/checkpoints" "$COMFY_MODELS_DIR/loras" \
   "$COMFY_MODELS_DIR/text_encoders" "$COMFY_MODELS_DIR/vae" "$COMFY_MODELS_DIR/inpaint" \
-  "$COMFY_MODELS_DIR/controlnet" "$COMFY_MODELS_DIR/ipadapter" "$COMFY_MODELS_DIR/clip_vision"
+  "$COMFY_MODELS_DIR/upscale_models" "$COMFY_MODELS_DIR/controlnet" "$COMFY_MODELS_DIR/ipadapter" "$COMFY_MODELS_DIR/clip_vision"
 
 COMFY_REFRESH_DEST="$COMFY_DIR/custom_nodes/diffusion_studio_refresh/__init__.py" "$PY" -c 'import base64, os, pathlib; pathlib.Path("/tmp/studio-agent/agent.py").write_bytes(base64.b64decode(os.environ["POD_AGENT_B64"])); pathlib.Path(os.environ["COMFY_REFRESH_DEST"]).write_bytes(base64.b64decode(os.environ["REFRESH_NODE_B64"]))'
 
@@ -102,14 +126,21 @@ if ! command -v aria2c >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; th
   (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq aria2 >/dev/null 2>&1) || true
 fi
 
-# Clone lightweight pure-Python Krita AI Diffusion nodes if missing
-for pair in "comfyui-inpaint-nodes:https://github.com/Acly/comfyui-inpaint-nodes.git" "comfyui-tooling-nodes:https://github.com/Acly/comfyui-tooling-nodes.git"; do
+# Clone all 4 required Krita AI Diffusion custom nodes if missing
+for pair in \
+  "comfyui-inpaint-nodes:https://github.com/Acly/comfyui-inpaint-nodes.git" \
+  "comfyui-tooling-nodes:https://github.com/Acly/comfyui-tooling-nodes.git" \
+  "ComfyUI_IPAdapter_plus:https://github.com/cubiq/ComfyUI_IPAdapter_plus.git" \
+  "comfyui_controlnet_aux:https://github.com/Fannovel16/comfyui_controlnet_aux.git"; do
   name="${pair%%:*}"
   url="${pair#*:}"
   if [ ! -d "$COMFY_DIR/custom_nodes/$name" ]; then
     git clone --depth 1 "$url" "$COMFY_DIR/custom_nodes/$name" >/dev/null 2>&1 || true
   fi
 done
+if ! "$PY" -c "import einops, timm, skimage, cv2, fvcore, yacs" >/dev/null 2>&1; then
+  "$PY" -m pip install -q --no-cache-dir einops timm scikit-image opencv-python-headless fvcore yacs || true
+fi
 
 echo "[fast-boot] Starting Pod Agent on :8189..."
 "$PY" -m uvicorn agent:app --app-dir /tmp/studio-agent --host 0.0.0.0 --port 8189 &
@@ -186,10 +217,12 @@ def build_bootstrap_manifest(
     *,
     hf_private_repo: str = "",
     mirror_to_hf_private: bool = False,
+    include_krita_common: bool = True,
 ) -> dict[str, Any]:
     """Build parallel sync manifest; prefer HF Private mirror when already cached."""
     items: list[dict[str, Any]] = []
     private_repo = hf_private_repo.strip()
+    seen_targets: set[tuple[str, str]] = set()
 
     for f in preset.get("files") or []:
         item = dict(f)
@@ -203,6 +236,7 @@ def build_bootstrap_manifest(
             item["mirror_to_hf_private"] = True
             item["mirror_path_in_repo"] = item.get("mirror_path_in_repo") or f"{item['target_folder']}/{item['filename']}"
         items.append(item)
+        seen_targets.add((str(item.get("target_folder") or ""), str(item.get("filename") or "")))
 
     for lora in loras:
         mirrored = (lora.get("mirrored_hf_path") or "").strip()
@@ -244,6 +278,13 @@ def build_bootstrap_manifest(
                 }
             )
 
+    if include_krita_common:
+        for km in KRITA_COMMON_MODELS:
+            key = (km["target_folder"], km["filename"])
+            if key not in seen_targets:
+                items.append(dict(km))
+                seen_targets.add(key)
+
     return {"items": items, "refresh_comfy": True}
 
 
@@ -282,6 +323,7 @@ def launch_pod_session(
         loras,
         hf_private_repo=settings.hf_private_repo,
         mirror_to_hf_private=request.mirror_to_hf_private,
+        include_krita_common=request.include_krita_common,
     )
     manifest_b64 = base64.b64encode(json.dumps(manifest).encode("utf-8")).decode("ascii")
 
