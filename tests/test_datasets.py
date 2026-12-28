@@ -159,6 +159,20 @@ def test_dataset_crud_upload_caption_and_export(tmp_path: Path) -> None:
         # Delete dataset cleans files
         assert client.delete(f"/api/datasets/{ds_id}").status_code == 200
         assert not exp_dir.parent.exists()
+
+        # Placeholder "Dataset mới" auto-renames when trigger_word changes
+        ph_id = client.post("/api/datasets", json={"name": "Dataset mới", "trigger_word": "ohwx_char"}).json()["id"]
+        ph_patch = client.patch(f"/api/datasets/{ph_id}", json={"trigger_word": "trieudang"})
+        assert ph_patch.status_code == 200
+        assert ph_patch.json()["name"] == "trieudang"
+        assert ph_patch.json()["trigger_word"] == "trieudang"
+
+        # Custom dataset name is preserved when trigger_word changes
+        cu_id = client.post("/api/datasets", json={"name": "Bộ ảnh studio", "trigger_word": "ohwx_old"}).json()["id"]
+        cu_patch = client.patch(f"/api/datasets/{cu_id}", json={"trigger_word": "ohwx_new"})
+        assert cu_patch.status_code == 200
+        assert cu_patch.json()["name"] == "Bộ ảnh studio"
+        assert cu_patch.json()["trigger_word"] == "ohwx_new"
     finally:
         app.dependency_overrides.clear()
 

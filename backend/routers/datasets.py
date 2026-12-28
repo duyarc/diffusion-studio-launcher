@@ -150,6 +150,12 @@ def api_patch_dataset(
     new_class = payload.subject_class.strip() if payload.subject_class is not None else old_class
     if payload.trigger_word is not None and new_trigger:
         updates["trigger_word"] = new_trigger
+        if (
+            payload.name is None
+            and new_trigger != old_trigger
+            and existing["name"].strip().lower() in ("dataset mới", "dataset moi", "new dataset")
+        ):
+            updates["name"] = new_trigger
     if payload.subject_class is not None:
         updates["subject_class"] = new_class
     if updates:

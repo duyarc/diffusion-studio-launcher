@@ -59,6 +59,13 @@ class _FakeRunPodClient:
 
 
 def test_build_moss_aitoolkit_yaml_structure() -> None:
+    defaults = TrainStartRequest(dataset_id="ds_test", lora_name="x")
+    assert defaults.steps == 1500
+    assert defaults.save_every == 250
+    assert defaults.sample_every == 250
+    assert defaults.lr == 2e-4
+    assert defaults.lora_rank == 32
+
     raw = build_moss_aitoolkit_yaml(
         run_name="trieudang_moss",
         trigger_word="trieudang",
