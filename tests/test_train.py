@@ -17,7 +17,7 @@ from backend.db import create_dataset, create_dataset_image, create_pod_session,
 from backend.main import app
 from backend.models import TrainPublishRequest, TrainStartRequest
 from backend.services.dataset_service import dataset_images_dir
-from backend.services.pod_orchestrator import launch_pod_from_template
+from backend.services.pod_orchestrator import get_pod_live_status, launch_pod_from_template
 from backend.services.train_service import (
     build_moss_aitoolkit_yaml,
     get_train_sample_path,
@@ -302,3 +302,64 @@ def test_train_api_start_poll_sample_cache_and_publish_terminates_pod(tmp_path: 
     assert len(loras) == 1
     assert loras[0]["base_model"] == "MOSS Image"
     assert loras[0]["mirrored_hf_path"] == "loras/trieudang_moss_step1000.safetensors"
+
+
+def test_train_pod_live_status_reports_ready_not_syncing_models(tmp_path: Path) -> None:
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    now = utc_now_iso()
+    create_pod_session(
+        s.db_path,
+        {
+            "pod_id": "pod_tr_live",
+            "name": "tpl-train-moss",
+            "gpu_id": "NVIDIA A40",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.59,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "agent_token": "tok_live",
+            "comfy_url": "https://pod_tr_live-8188.proxy.runpod.net",
+            "agent_url": "https://pod_tr_live-8189.proxy.runpod.net",
+            "status": "ready",
+            "disk_gb": 60,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 2,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+
+    def agent_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/health":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "mode": "train",
+                    "comfy_ready": True,
+                    "active_jobs": 1,
+                    "training_status": "running",
+                    "idle_seconds": 0.0,
+                    "disk_free_gb": 30.0,
+                },
+            )
+        if req.url.path == "/jobs":
+            return httpx.Response(200, json={"jobs": []})
+        if req.url.path == "/models":
+            return httpx.Response(200, json={"models": []})
+        return httpx.Response(404)
+
+    class _MockRP:
+        def get_pod(self, pod_id: str) -> dict[str, Any]:
+            return {"id": pod_id, "desiredStatus": "RUNNING", "restarts": {"count": 0}}
+
+    live = get_pod_live_status(
+        s,
+        "pod_tr_live",
+        runpod_client=_MockRP(),  # type: ignore[arg-type]
+        agent_transport=httpx.MockTransport(agent_handler),
+    )
+    assert live["stage"] == "ready"
+    assert live["pod_mode"] == "train"
+    assert live["training_status"] == "running"

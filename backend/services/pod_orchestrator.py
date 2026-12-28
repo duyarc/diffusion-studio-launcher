@@ -723,6 +723,8 @@ def get_pod_live_status(
     disk_free_gb: float | None = None
     idle_seconds: float | None = None
     gpu_info: str | None = None
+    pod_mode: str = "comfy"
+    training_status: str | None = None
     jobs: list[dict[str, Any]] = []
     models: list[dict[str, Any]] = []
 
@@ -734,6 +736,8 @@ def get_pod_live_status(
             if hr.status_code == 200:
                 agent_reachable = True
                 hdata = hr.json()
+                pod_mode = str(hdata.get("mode") or "comfy")
+                training_status = hdata.get("training_status")
                 comfy_ready = bool(hdata.get("comfy_ready"))
                 queue_running = int(hdata.get("comfy_queue_running") or 0)
                 queue_pending = int(hdata.get("comfy_queue_pending") or 0)
@@ -776,6 +780,8 @@ def get_pod_live_status(
         stage = "terminated"
     elif not agent_reachable:
         stage = "provisioning"
+    elif pod_mode == "train":
+        stage = "ready"
     elif active_jobs > 0:
         stage = "syncing_models"
     elif not comfy_ready:
@@ -814,6 +820,8 @@ def get_pod_live_status(
         "restart_count": restart_count,
         "jobs": jobs,
         "models": models,
+        "pod_mode": pod_mode,
+        "training_status": training_status,
         "error": error_msg,
     }
 

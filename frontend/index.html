@@ -299,9 +299,10 @@
     .pod-status-btn {
       display: inline-flex;
       align-items: center;
-      gap: 9px;
-      padding: 4px 10px;
-      border-radius: 9px;
+      gap: 7px;
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--surface);
       color: var(--text);
@@ -311,8 +312,19 @@
       transition: background 0.12s, border-color 0.12s;
     }
     .pod-status-btn:hover { background: var(--surface-2); border-color: var(--dim); }
-    .pod-status-btn.warn { border-color: var(--warn-border); }
     .pod-status-btn.err { border-color: var(--danger-border); }
+    .pod-pill-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .pod-pill-cost {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
     .pod-slot {
       width: 14px;
       height: 18px;
@@ -1620,8 +1632,8 @@
       .nav-tab { padding: 0 8px; font-size: 12px; }
       .grid-2, .grid-3 { grid-template-columns: 1fr; }
       .metrics { grid-template-columns: repeat(2, 1fr); }
-      .pod-ident-name { max-width: 110px; }
-      .pod-status-cost { display: none; }
+      .pod-ident-name { max-width: 115px; }
+      .pod-pill-cost { display: none; }
     }
   </style>
 </head>
@@ -1644,16 +1656,11 @@
       <button id="btn-cfg-warn" class="status-chip warn" style="display:none;" onclick="showCfgWarn()"></button>
       <button id="btn-active-chip" class="pod-status-btn" style="display:none;" onclick="toggleDrawer(true)">
         <span id="active-chip-indicator" class="pod-slot"><span class="pod-beacon"></span></span>
-        <span class="pod-ident">
-          <span class="pod-ident-top">
-            <span id="active-chip-name" class="pod-ident-name"></span>
-            <span id="active-chip-timer" class="pod-timer-ico" style="display:none;"></span>
-          </span>
-          <span id="active-chip-sub" class="pod-ident-id"></span>
-        </span>
-        <span id="active-chip-cost" class="pod-status-cost"></span>
+        <span id="active-chip-name" class="pod-ident-name"></span>
+        <span id="active-chip-timer" class="pod-timer-ico" style="display:none;"></span>
+        <span id="active-chip-stage" class="pod-pill-sub" style="display:none;"></span>
+        <span id="active-chip-cost-wrap" class="pod-pill-cost"></span>
       </button>
-      <button id="btn-top-stop" class="btn-danger-ghost btn-sm" style="display:none;" onclick="terminateActivePod()">Dừng Pod</button>
       <button id="btn-theme" class="btn-ghost btn-icon theme-btn" type="button" onclick="cycleThemeMode()" aria-label="Chuyển giao diện"></button>
     </div>
   </header>
@@ -2088,7 +2095,10 @@
         <div style="font-weight:600;font-size:14px;">Chi tiết Pod</div>
         <div id="dr-subtitle" class="dim mono" style="font-size:11.5px;"></div>
       </div>
-      <button class="btn-ghost btn-icon" aria-label="Đóng" onclick="toggleDrawer(false)">×</button>
+      <div class="row-flex">
+        <button id="btn-drawer-stop" class="btn-danger-ghost btn-sm" style="display:none;" onclick="terminateActivePod()">Dừng Pod</button>
+        <button class="btn-ghost btn-icon" aria-label="Đóng" onclick="toggleDrawer(false)">×</button>
+      </div>
     </div>
     <div class="drawer-body">
       <div id="pod-error-banner" class="banner err"></div>
@@ -2823,14 +2833,23 @@
       return parts.join(" · ");
     }
 
+    function shortPodLabel(rawName, presetName) {
+      const full = formatPodDisplayName(rawName, presetName);
+      return full
+        .replace(/Train\s*·\s*AI-Toolkit\s+/i, "Train ")
+        .replace(/Dataset\s*·\s*FLUX\.2\s+/i, "Dataset ")
+        .replace(/Studio\s*·\s*MOSS-Image/i, "Studio MOSS")
+        .replace(/Krita\s*·\s*Full Nodes/i, "Krita Full");
+    }
+
     function updateTopBarPod(live) {
       const chip = $("btn-active-chip");
-      const stopBtn = $("btn-top-stop");
+      const stopBtn = $("btn-drawer-stop");
       const prevStage = state.activePodStage;
       state.activePodStage = live ? live.stage : null;
       if (!live) {
         chip.style.display = "none";
-        stopBtn.style.display = "none";
+        if (stopBtn) stopBtn.style.display = "none";
         $("btn-open-comfy").disabled = true;
         $("btn-hotload").disabled = true;
         $("btn-hotload-saved").disabled = true;
@@ -2838,14 +2857,15 @@
         return;
       }
       const sess = live.session || {};
-      const stateCls = live.error ? "err" : (live.stage === "ready" ? "ok" : "warn");
+      const isBooting = !live.error && ["provisioning", "syncing_models", "starting_comfy"].includes(live.stage);
+      const stateCls = live.error ? "err" : (isBooting ? "warn" : "ok");
       chip.style.display = "inline-flex";
-      stopBtn.style.display = "inline-flex";
-      chip.className = "pod-status-btn" + (stateCls === "ok" ? "" : ` ${stateCls}`);
-      $("active-chip-indicator").innerHTML = stateCls === "warn"
+      if (stopBtn) stopBtn.style.display = "inline-flex";
+      chip.className = "pod-status-btn" + (stateCls === "err" ? " err" : "");
+      $("active-chip-indicator").innerHTML = isBooting
         ? POD_MATRIX_HTML
         : `<span class="pod-beacon ${stateCls}"></span>`;
-      $("active-chip-name").textContent = formatPodDisplayName(sess.name, sess.preset_name);
+      $("active-chip-name").textContent = shortPodLabel(sess.name, sess.preset_name);
 
       const timerEl = $("active-chip-timer");
       const timerTitle = buildTimerTitle(sess, live.idle_seconds);
@@ -2857,11 +2877,19 @@
         timerEl.style.display = "none";
       }
 
-      const stageVi = STAGE_LABELS_VI[live.stage] || live.stage;
-      $("active-chip-sub").textContent = (live.stage === "ready" && !live.error)
-        ? String(sess.pod_id || "")
-        : `${sess.pod_id || ""} · ${live.error ? "Lỗi" : stageVi}`;
-      $("active-chip-cost").textContent = `$${Number(sess.estimated_cost_usd || 0).toFixed(4)}`;
+      const stageEl = $("active-chip-stage");
+      let stageTxt = "";
+      if (live.error) stageTxt = "Lỗi";
+      else if (live.training_status === "running") stageTxt = "Đang train";
+      else if (isBooting) stageTxt = STAGE_LABELS_VI[live.stage] || live.stage;
+      if (stageTxt) {
+        stageEl.style.display = "inline";
+        stageEl.textContent = `· ${stageTxt}`;
+      } else {
+        stageEl.style.display = "none";
+      }
+
+      $("active-chip-cost-wrap").textContent = `· $${Number(sess.estimated_cost_usd || 0).toFixed(2)}`;
       if (prevStage !== state.activePodStage) {
         if (state.currentDataset) renderDatasetView();
         if (state.pendingAutoTrain) renderTrainView();

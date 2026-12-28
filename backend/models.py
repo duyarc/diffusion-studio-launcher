@@ -219,6 +219,8 @@ class PodLiveStatusResponse(BaseModel):
     restart_count: int = 0
     jobs: list[dict[str, Any]] = Field(default_factory=list)
     models: list[dict[str, Any]] = Field(default_factory=list)
+    pod_mode: str = "comfy"
+    training_status: str | None = None
     error: str | None = None
 
 
