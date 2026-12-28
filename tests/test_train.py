@@ -54,6 +54,7 @@ def test_build_moss_aitoolkit_yaml_structure() -> None:
     raw = build_moss_aitoolkit_yaml(
         run_name="trieudang_moss",
         trigger_word="trieudang",
+        subject_class="young woman",
         dataset_dir="/tmp/train_workspace/datasets/tr_1",
         mode="character",
         steps=1200,
@@ -78,7 +79,7 @@ def test_build_moss_aitoolkit_yaml_structure() -> None:
     assert proc["model"]["arch"] == "moss_image"
     assert proc["model"]["qtype"] == "qfloat8"
     assert len(proc["sample"]["prompts"]) == 3
-    assert all("trieudang" in p for p in proc["sample"]["prompts"])
+    assert all("trieudang, young woman" in p for p in proc["sample"]["prompts"])
 
     # Empty quantize omits qtype key
     raw_bf16 = build_moss_aitoolkit_yaml(

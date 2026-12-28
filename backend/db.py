@@ -489,6 +489,7 @@ def init_db(db_path: Path) -> None:
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 trigger_word TEXT NOT NULL,
+                subject_class TEXT NOT NULL DEFAULT '',
                 pack_id TEXT NOT NULL DEFAULT 'balanced_18',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -574,6 +575,10 @@ def init_db(db_path: Path) -> None:
         )
         try:
             conn.execute("ALTER TABLE train_jobs ADD COLUMN logs_tail_json TEXT NOT NULL DEFAULT '[]'")
+        except sqlite3.OperationalError:
+            pass
+        try:
+            conn.execute("ALTER TABLE datasets ADD COLUMN subject_class TEXT NOT NULL DEFAULT ''")
         except sqlite3.OperationalError:
             pass
         now = utc_now_iso()
@@ -1090,6 +1095,7 @@ def _enrich_dataset_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str,
         "id": row["id"],
         "name": row["name"],
         "trigger_word": row["trigger_word"],
+        "subject_class": (row["subject_class"] or "") if "subject_class" in row.keys() else "",
         "pack_id": row["pack_id"],
         "source_count": src_n,
         "generated_count": gen_n,
@@ -1118,13 +1124,14 @@ def create_dataset(db_path: Path, data: dict[str, Any]) -> dict[str, Any]:
     with _connect(db_path) as conn:
         conn.execute(
             """
-            INSERT INTO datasets (id, name, trigger_word, pack_id, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO datasets (id, name, trigger_word, subject_class, pack_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 data["id"],
                 data["name"],
                 data["trigger_word"],
+                (data.get("subject_class") or "").strip(),
                 data.get("pack_id", "balanced_18"),
                 now,
                 now,

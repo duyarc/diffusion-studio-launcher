@@ -252,12 +252,14 @@ class HealthResponse(BaseModel):
 class DatasetCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     trigger_word: str = Field(min_length=1, max_length=48)
+    subject_class: str = Field(default="", max_length=64)
     id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9\-_]{1,63}$")
 
 
 class DatasetPatchRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     trigger_word: str | None = Field(default=None, min_length=1, max_length=48)
+    subject_class: str | None = Field(default=None, max_length=64)
 
 
 class DatasetImageOut(BaseModel):
@@ -295,6 +297,7 @@ class DatasetOut(BaseModel):
     id: str
     name: str
     trigger_word: str
+    subject_class: str = ""
     pack_id: str = "balanced_18"
     source_count: int = 0
     generated_count: int = 0
@@ -316,6 +319,7 @@ class DatasetGenerateRequest(BaseModel):
 class TrainStartRequest(BaseModel):
     dataset_id: str = Field(min_length=1, max_length=64)
     lora_name: str = Field(min_length=1, max_length=64)
+    subject_class: str = Field(default="", max_length=64)
     base_model_id: str = "OpenMOSS-Team/MOSS-Image-Base"
     mode: Literal["character", "style"] = "character"
     steps: int = Field(default=1200, ge=100, le=5000)

@@ -135,6 +135,20 @@ def test_dataset_crud_upload_caption_and_export(tmp_path: Path) -> None:
         assert ds_patch.json()["trigger_word"] == "mina_v2"
         assert txt_file.read_text(encoding="utf-8") == "mina_v2, studio close-up portrait"
 
+        # Setting, replacing, and clearing subject_class rewrites prefix cleanly without duplication
+        cls_add = client.patch(f"/api/datasets/{ds_id}", json={"subject_class": "young woman"})
+        assert cls_add.status_code == 200
+        assert cls_add.json()["subject_class"] == "young woman"
+        assert txt_file.read_text(encoding="utf-8") == "mina_v2, young woman, studio close-up portrait"
+
+        cls_rep = client.patch(f"/api/datasets/{ds_id}", json={"subject_class": "woman"})
+        assert cls_rep.status_code == 200
+        assert txt_file.read_text(encoding="utf-8") == "mina_v2, woman, studio close-up portrait"
+
+        cls_clr = client.patch(f"/api/datasets/{ds_id}", json={"subject_class": ""})
+        assert cls_clr.status_code == 200
+        assert txt_file.read_text(encoding="utf-8") == "mina_v2, studio close-up portrait"
+
         # Export contains only selected image + caption
         exp = prepare_dataset_export(settings.db_path, ds_id)
         assert exp["image_count"] == 1

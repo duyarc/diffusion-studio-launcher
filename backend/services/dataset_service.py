@@ -144,6 +144,9 @@ def prepare_dataset_export(db_path: Path, dataset_id: str) -> dict[str, Any]:
         caption = (im.get("caption") or "").strip()
         if not caption:
             parts = [trigger]
+            subj = (ds.get("subject_class") or "").strip()
+            if subj:
+                parts.append(subj)
             if im.get("shot_type"):
                 parts.append(f"{im['shot_type']} shot")
             if im.get("angle_tag"):
@@ -174,9 +177,10 @@ def _resolve_active_comfy_url(settings: Settings, pod_id: str | None) -> tuple[s
     return ready["pod_id"], ready["comfy_url"]
 
 
-def _build_flux_prompt(ref_count: int, gen_desc: str) -> str:
+def _build_flux_prompt(ref_count: int, gen_desc: str, subject_class: str = "") -> str:
     refs = ", ".join(f"image {i + 1}" for i in range(max(1, ref_count)))
-    return f"Same person as {refs}, preserving exact facial identity and features. {gen_desc}"
+    subj = (subject_class or "").strip() or "person"
+    return f"Same {subj} as {refs}, preserving exact facial identity and features. {gen_desc}"
 
 
 def _build_shot_list(trigger: str, req: DatasetGenerateRequest) -> list[dict[str, Any]]:
@@ -268,6 +272,7 @@ def start_dataset_generation(
     def _run() -> None:
         img_dir = dataset_images_dir(settings.db_path, dataset_id)
         trigger = ds["trigger_word"].strip()
+        subject_class = (ds.get("subject_class") or "").strip()
         try:
             client = ComfyClient(comfy_url, transport=comfy_transport)
             models = client.detect_flux2_models()
@@ -293,8 +298,9 @@ def start_dataset_generation(
                 with _JOBS_LOCK:
                     job_state["current_label"] = f"{shot['label']} ({idx + 1}/{len(shots)})"
 
-                prompt_text = _build_flux_prompt(len(ref_names), shot["gen_desc"])
-                caption_text = f"{trigger}, {shot['caption_desc']}"
+                prompt_text = _build_flux_prompt(len(ref_names), shot["gen_desc"], subject_class=subject_class)
+                caption_prefix = f"{trigger}, {subject_class}" if subject_class else trigger
+                caption_text = f"{caption_prefix}, {shot['caption_desc']}"
                 seed = random.randint(1, 2**31 - 1)
                 wf = build_flux2_multiref_workflow(
                     unet_name=models["unet_name"],

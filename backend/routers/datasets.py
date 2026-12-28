@@ -75,7 +75,12 @@ def api_create_dataset(
         raise HTTPException(status_code=409, detail=f"Dataset id already exists: {ds_id}")
     created = create_dataset(
         settings.db_path,
-        {"id": ds_id, "name": payload.name.strip(), "trigger_word": payload.trigger_word.strip()},
+        {
+            "id": ds_id,
+            "name": payload.name.strip(),
+            "trigger_word": payload.trigger_word.strip(),
+            "subject_class": payload.subject_class.strip(),
+        },
     )
     dataset_images_dir(settings.db_path, ds_id)
     return DatasetOut(**created)
@@ -97,6 +102,36 @@ def api_get_dataset(
     }
 
 
+def _rewrite_caption_prefix(
+    caption: str,
+    old_trigger: str,
+    old_class: str,
+    new_trigger: str,
+    new_class: str,
+) -> str:
+    cap = (caption or "").strip()
+    new_prefix = f"{new_trigger}, {new_class}" if new_class else new_trigger
+    if not cap:
+        return new_prefix
+
+    candidates: list[str] = []
+    if old_trigger and old_class:
+        candidates.append(f"{old_trigger}, {old_class}")
+    if old_trigger:
+        candidates.append(old_trigger)
+
+    for pref in candidates:
+        if cap == pref:
+            return new_prefix
+        if cap.startswith(pref + ","):
+            rest = cap[len(pref) + 1 :].strip()
+            return f"{new_prefix}, {rest}" if rest else new_prefix
+        if cap.startswith(pref + " "):
+            rest = cap[len(pref) :].strip().lstrip(",").strip()
+            return f"{new_prefix}, {rest}" if rest else new_prefix
+    return cap
+
+
 @router.patch("/{dataset_id}", response_model=DatasetOut)
 def api_patch_dataset(
     dataset_id: str,
@@ -110,22 +145,22 @@ def api_patch_dataset(
     if payload.name is not None and payload.name.strip():
         updates["name"] = payload.name.strip()
     old_trigger = existing["trigger_word"].strip()
+    old_class = (existing.get("subject_class") or "").strip()
     new_trigger = payload.trigger_word.strip() if payload.trigger_word is not None else old_trigger
+    new_class = payload.subject_class.strip() if payload.subject_class is not None else old_class
     if payload.trigger_word is not None and new_trigger:
         updates["trigger_word"] = new_trigger
+    if payload.subject_class is not None:
+        updates["subject_class"] = new_class
     if updates:
         update_dataset(settings.db_path, dataset_id, **updates)
 
-    if new_trigger and new_trigger != old_trigger:
+    if new_trigger and (new_trigger != old_trigger or new_class != old_class):
         img_dir = dataset_images_dir(settings.db_path, dataset_id)
         for im in list_dataset_images(settings.db_path, dataset_id):
             cap = (im.get("caption") or "").strip()
-            new_cap: str | None = None
-            if cap == old_trigger:
-                new_cap = new_trigger
-            elif cap.startswith(old_trigger + ",") or cap.startswith(old_trigger + " "):
-                new_cap = new_trigger + cap[len(old_trigger) :]
-            if new_cap is not None and new_cap != cap:
+            new_cap = _rewrite_caption_prefix(cap, old_trigger, old_class, new_trigger, new_class)
+            if new_cap != cap:
                 update_dataset_image(settings.db_path, im["id"], caption=new_cap)
                 write_caption_txt(img_dir, im["filename"], new_cap)
 
@@ -166,6 +201,7 @@ async def api_upload_dataset_images(
     img_dir = dataset_images_dir(settings.db_path, dataset_id)
     created: list[DatasetImageOut] = []
     trigger = ds["trigger_word"].strip()
+    subject_class = (ds.get("subject_class") or "").strip()
 
     for idx, uf in enumerate(files):
         meta = metas[idx] if idx < len(metas) and isinstance(metas[idx], dict) else {}
@@ -182,6 +218,8 @@ async def api_upload_dataset_images(
         default_caption = (meta.get("caption") or "").strip()
         if not default_caption:
             parts = [trigger]
+            if subject_class:
+                parts.append(subject_class)
             if shot_type:
                 parts.append(f"{shot_type} shot")
             if angle_tag:

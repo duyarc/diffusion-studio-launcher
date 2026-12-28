@@ -65,9 +65,12 @@ def build_moss_aitoolkit_yaml(
     lora_rank: int = 16,
     resolution: int = 1024,
     quantize_type: str = "qfloat8",
+    subject_class: str = "",
 ) -> str:
     """Build verified ostris/ai-toolkit YAML config for arch=moss_image."""
     tw = (trigger_word or "ohwx").strip()
+    sc = (subject_class or "").strip()
+    char_prefix = f"{tw}, {sc}" if sc else tw
     if mode == "style":
         prompts = [
             f"{tw}, cozy sunlit coffee shop interior with wooden tables and warm light",
@@ -76,9 +79,9 @@ def build_moss_aitoolkit_yaml(
         ]
     else:
         prompts = [
-            f"{tw}, close-up portrait smiling softly, natural daylight, neutral backdrop, photorealistic",
-            f"{tw}, half body shot wearing a white linen shirt in a sunlit cafe, 3/4 view, photorealistic",
-            f"{tw}, full body shot standing outdoors on a city sidewalk, casual outfit, soft golden light",
+            f"{char_prefix}, close-up portrait smiling softly, natural daylight, neutral backdrop, photorealistic",
+            f"{char_prefix}, half body shot wearing a white linen shirt in a sunlit cafe, 3/4 view, photorealistic",
+            f"{char_prefix}, full body shot standing outdoors on a city sidewalk, casual outfit, soft golden light",
         ]
 
     model_cfg: dict[str, Any] = {
@@ -323,6 +326,7 @@ def start_train_job(
                 lora_rank=req.lora_rank,
                 resolution=req.resolution,
                 quantize_type=req.quantize_type,
+                subject_class=(req.subject_class or ds.get("subject_class") or "").strip(),
             )
 
             r_st = http.post(

@@ -1703,6 +1703,24 @@
           </div>
 
           <div class="field">
+            <label for="ds-class">Phân loại <i class="tip" tabindex="0" data-tip="Tự nhận diện giới tính & độ tuổi từ ảnh gốc (vd: young woman) để gắn vào caption và sample lúc train. Xóa trống nếu là vật thể/phong cách.">i</i></label>
+            <div class="row-flex">
+              <input id="ds-class" type="text" list="ds-class-list" placeholder="Tự nhận diện (vd: young woman)" onkeydown="if(event.key==='Enter'){this.blur();}" onblur="saveDatasetClass()" />
+              <button id="btn-ds-detect-class" class="btn-ghost btn-icon" type="button" title="Tự nhận diện từ ảnh gốc" aria-label="Tự nhận diện phân loại" onclick="autoDetectDatasetClass(true)">✦</button>
+            </div>
+            <datalist id="ds-class-list">
+              <option value="young woman"></option>
+              <option value="young man"></option>
+              <option value="woman"></option>
+              <option value="man"></option>
+              <option value="girl"></option>
+              <option value="boy"></option>
+              <option value="anime girl"></option>
+              <option value="anime boy"></option>
+            </datalist>
+          </div>
+
+          <div class="field">
             <label>Gói góc chụp</label>
             <div class="radio-group">
               <label class="radio-row"><input type="radio" name="ds-pack" value="balanced_18" checked onchange="onPackChange()" /> <span>Cân bằng · 18 ảnh</span></label>
@@ -2326,6 +2344,8 @@
       dsPollTimer: null,
       faceLandmarker: null,
       faceLandmarkerFailed: false,
+      humanDetector: null,
+      humanDetectorFailed: false,
       trainJobs: [],
       currentTrainJobId: null,
       currentTrainJob: null,
@@ -3502,9 +3522,31 @@
       }
     }
 
+    async function saveDatasetClass() {
+      if (!state.currentDataset) return;
+      const next = $("ds-class").value.trim();
+      const prev = (state.currentDataset.subject_class || "").trim();
+      if (next === prev) return;
+      try {
+        await api(`/api/datasets/${encodeURIComponent(state.currentDataset.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ subject_class: next }),
+        });
+        await selectDataset(state.currentDataset.id);
+        showToast(next ? `Đã cập nhật phân loại "${next}" & đồng bộ caption.` : "Đã xóa phân loại & đồng bộ caption.");
+      } catch (e) {
+        $("ds-class").value = prev;
+        showToast(e.message, true);
+      }
+    }
+
     function renderDatasetView() {
       const ds = state.currentDataset;
       $("ds-trigger").value = ds ? ds.trigger_word : "";
+      const clsInp = $("ds-class");
+      if (clsInp) clsInp.value = ds ? (ds.subject_class || "") : "";
+      const detBtn = $("btn-ds-detect-class");
+      if (detBtn) detBtn.disabled = !ds || !state.datasetImages.some((im) => im.kind === "source");
       $("btn-ds-del").disabled = !ds;
       $("btn-ds-export").disabled = !ds || !state.datasetImages.some((im) => im.is_selected);
 
@@ -3926,6 +3968,143 @@
       });
     }
 
+    // Browser gender & age auto-detection (@vladmandic/human, lazy-loaded, $0 GPU)
+    async function loadHumanDetector() {
+      if (state.humanDetector) return state.humanDetector;
+      if (state.humanDetectorFailed) return null;
+      try {
+        const mod = await import("https://cdn.jsdelivr.net/npm/@vladmandic/human@3.3.5/dist/human.esm.js");
+        const Human = mod.Human || mod.default;
+        if (!Human) throw new Error("Human class missing");
+        const baseCfg = {
+          modelBasePath: "https://cdn.jsdelivr.net/npm/@vladmandic/human@3.3.5/models/",
+          debug: false,
+          cacheSensitivity: 0,
+          face: {
+            enabled: true,
+            detector: { maxDetected: 1, minConfidence: 0.3 },
+            description: { enabled: true },
+            mesh: { enabled: false },
+            iris: { enabled: false },
+            emotion: { enabled: false },
+            antispoof: { enabled: false },
+            liveness: { enabled: false },
+          },
+          body: { enabled: false },
+          hand: { enabled: false },
+          object: { enabled: false },
+          gesture: { enabled: false },
+          segmentation: { enabled: false },
+        };
+        let instance;
+        try {
+          instance = new Human({ ...baseCfg, backend: "webgl" });
+          await instance.load();
+        } catch {
+          instance = new Human({ ...baseCfg, backend: "cpu" });
+          await instance.load();
+        }
+        state.humanDetector = instance;
+        return instance;
+      } catch (e) {
+        console.warn("loadHumanDetector:", e);
+        state.humanDetectorFailed = true;
+        return null;
+      }
+    }
+
+    function classifyGenderAge(gender, age) {
+      const g = String(gender || "").toLowerCase();
+      const a = Number(age);
+      if (g === "female") {
+        if (!isNaN(a) && a > 0 && a < 17) return "girl";
+        if (!isNaN(a) && a > 38) return "woman";
+        return "young woman";
+      }
+      if (g === "male") {
+        if (!isNaN(a) && a > 0 && a < 17) return "boy";
+        if (!isNaN(a) && a > 38) return "man";
+        return "young man";
+      }
+      return "";
+    }
+
+    async function detectSubjectClassFromImages(imgElements) {
+      const sample = (imgElements || []).filter(Boolean).slice(0, 5);
+      if (!sample.length) return "";
+      const human = await loadHumanDetector();
+      if (!human) return "";
+      const votes = [];
+      const ages = [];
+      for (const img of sample) {
+        try {
+          const res = await human.detect(img);
+          const f = res?.face?.[0];
+          if (!f || !f.gender) continue;
+          const score = Number(f.genderScore || 0);
+          if (score < 0.55) continue;
+          votes.push(String(f.gender).toLowerCase());
+          if (Number(f.age) > 0) ages.push(Number(f.age));
+        } catch {}
+      }
+      if (!votes.length) return "";
+      const fCount = votes.filter((v) => v === "female").length;
+      const mCount = votes.filter((v) => v === "male").length;
+      const gender = fCount >= mCount ? "female" : "male";
+      ages.sort((a, b) => a - b);
+      const medianAge = ages.length ? ages[Math.floor(ages.length / 2)] : 25;
+      return classifyGenderAge(gender, medianAge);
+    }
+
+    async function autoDetectDatasetClass(manual = false) {
+      if (!state.currentDataset) return;
+      const sources = state.datasetImages.filter((im) => im.kind === "source");
+      const prioritized = [
+        ...sources.filter((im) => im.is_anchor),
+        ...sources.filter((im) => !im.is_anchor && !(im.flags || []).length),
+        ...sources.filter((im) => (im.flags || []).length),
+      ].slice(0, 5);
+      if (!prioritized.length) {
+        if (manual) showToast("Chưa có ảnh gốc để nhận diện.", true);
+        return;
+      }
+      const statusEl = $("ds-triage-status");
+      const btn = $("btn-ds-detect-class");
+      if (btn) btn.disabled = true;
+      if (statusEl) statusEl.textContent = "Đang nhận diện giới tính & độ tuổi...";
+      try {
+        const imgs = [];
+        for (const im of prioritized) {
+          try {
+            const el = await new Promise((resolve, reject) => {
+              const i = new Image();
+              i.crossOrigin = "anonymous";
+              i.onload = () => resolve(i);
+              i.onerror = reject;
+              i.src = im.url;
+            });
+            imgs.push(el);
+          } catch {}
+        }
+        const detected = await detectSubjectClassFromImages(imgs);
+        if (detected) {
+          await api(`/api/datasets/${encodeURIComponent(state.currentDataset.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({ subject_class: detected }),
+          });
+          await selectDataset(state.currentDataset.id);
+          showToast(`Tự nhận diện phân loại: ${detected}`);
+        } else if (manual) {
+          showToast("Không nhận diện rõ mặt — hãy nhập tay (vd: young woman).", true);
+        }
+      } catch (e) {
+        if (manual) showToast(e.message, true);
+      } finally {
+        if (statusEl) statusEl.textContent = "";
+        if (btn) btn.disabled = false;
+      }
+    }
+
     async function handleDatasetFiles(fileList) {
       const files = Array.from(fileList || []).filter((f) => f.type.startsWith("image/"));
       if (!files.length) return;
@@ -3944,6 +4123,7 @@
       const landmarker = await loadFaceLandmarker();
 
       const metas = [];
+      const loadedCleanImgs = [];
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
         try {
@@ -3953,6 +4133,7 @@
           const flags = [];
           if (Math.min(img.naturalWidth, img.naturalHeight) < 512) flags.push("small");
           if (blur < 60) flags.push("blur");
+          if (!flags.length && loadedCleanImgs.length < 5) loadedCleanImgs.push(img);
           metas.push({
             idx: i,
             width: img.naturalWidth,
@@ -4012,9 +4193,22 @@
           body: fd,
         });
         if (!resp.ok) throw new Error(`Upload lỗi (HTTP ${resp.status})`);
+        let detectedCls = "";
+        if (!(state.currentDataset?.subject_class || "").trim() && loadedCleanImgs.length) {
+          statusEl.textContent = "Đang nhận diện giới tính & độ tuổi...";
+          detectedCls = await detectSubjectClassFromImages(loadedCleanImgs);
+          if (detectedCls) {
+            await api(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}`, {
+              method: "PATCH",
+              body: JSON.stringify({ subject_class: detectedCls }),
+            });
+          }
+        }
         statusEl.textContent = "";
         await loadDatasets();
-        showToast(`Đã thêm & phân loại ${files.length} ảnh.`);
+        showToast(detectedCls
+          ? `Đã thêm ${files.length} ảnh · Phân loại: ${detectedCls}.`
+          : `Đã thêm & phân loại ${files.length} ảnh.`);
       } catch (e) {
         statusEl.textContent = "";
         showToast(e.message, true);
@@ -4157,7 +4351,7 @@
         return;
       }
       sel.innerHTML = state.datasets.map((d) =>
-        `<option value="${esc(d.id)}">${esc(d.name)} · ${d.selected_count} ảnh (${esc(d.trigger_word)})</option>`
+        `<option value="${esc(d.id)}">${esc(d.name)} · ${d.selected_count} ảnh (${esc(d.trigger_word)}${d.subject_class ? ` · ${esc(d.subject_class)}` : ""})</option>`
       ).join("");
       if (prev && state.datasets.some((d) => d.id === prev)) sel.value = prev;
       if (!$("tr-lora-name").value.trim()) onTrainDatasetChange(false);
