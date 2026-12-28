@@ -57,12 +57,12 @@ def build_moss_aitoolkit_yaml(
     trigger_word: str,
     dataset_dir: str,
     train_workspace: str = "/tmp/train_workspace",
-    base_model_id: str = "OpenMOSS-Team/MOSS-Image-Base",
+    base_model_id: str = "OpenMOSS-Team/MOSS-Image-SFT",
     mode: str = "character",
     steps: int = 1500,
     save_every: int = 250,
     sample_every: int = 250,
-    lr: float = 2e-4,
+    lr: float = 1.5e-4,
     lora_rank: int = 32,
     resolution: int = 1024,
     quantize_type: str = "convrot8",
@@ -99,7 +99,10 @@ def build_moss_aitoolkit_yaml(
     if quantize_type:
         model_cfg["qtype"] = quantize_type
 
-    res_buckets = sorted({512, 768, int(resolution)})
+    if mode == "character":
+        res_buckets = sorted({768, int(resolution)}) if int(resolution) >= 768 else [int(resolution)]
+    else:
+        res_buckets = sorted({512, 768, int(resolution)})
     cfg: dict[str, Any] = {
         "job": "extension",
         "config": {
@@ -147,6 +150,7 @@ def build_moss_aitoolkit_yaml(
                         "timestep_type": "shift",
                         "optimizer": "adamw8bit",
                         "lr": float(lr),
+                        "lr_scheduler": "cosine",
                         "dtype": "bf16",
                     },
                     "model": model_cfg,

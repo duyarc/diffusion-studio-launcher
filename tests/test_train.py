@@ -60,10 +60,11 @@ class _FakeRunPodClient:
 
 def test_build_moss_aitoolkit_yaml_structure() -> None:
     defaults = TrainStartRequest(dataset_id="ds_test", lora_name="x")
+    assert defaults.base_model_id == "OpenMOSS-Team/MOSS-Image-SFT"
     assert defaults.steps == 1500
     assert defaults.save_every == 250
     assert defaults.sample_every == 250
-    assert defaults.lr == 2e-4
+    assert defaults.lr == 1.5e-4
     assert defaults.lora_rank == 32
     assert defaults.quantize_type == "convrot8"
 
@@ -91,9 +92,11 @@ def test_build_moss_aitoolkit_yaml_structure() -> None:
     assert proc["network"]["linear"] == 16
     assert proc["network"]["network_kwargs"]["ignore_if_contains"] == ["layers.22."]
     assert proc["datasets"][0]["cache_text_embeddings"] is True
+    assert proc["datasets"][0]["resolution"] == [768, 1024]
     assert proc["train"]["train_text_encoder"] is False
     assert proc["train"]["noise_scheduler"] == "flowmatch"
     assert proc["train"]["timestep_type"] == "shift"
+    assert proc["train"]["lr_scheduler"] == "cosine"
     assert proc["model"]["arch"] == "moss_image"
     assert proc["model"]["qtype"] == "qfloat8"
     assert proc["model"]["qtype_te"] == "qfloat8"
@@ -102,6 +105,20 @@ def test_build_moss_aitoolkit_yaml_structure() -> None:
     assert proc["sample"]["sample_steps"] == 30
     assert len(proc["sample"]["prompts"]) == 3
     assert all("trieudang, young woman" in p for p in proc["sample"]["prompts"])
+
+    # Style mode keeps 512 bucket and custom HF .safetensors path passes through
+    snofs_ref = "tranducduy/diffusion-studio/diffusion_models/snofsMossV1_1a_SFT_int8_convrot.safetensors"
+    raw_style = build_moss_aitoolkit_yaml(
+        run_name="style_run",
+        trigger_word="tok",
+        dataset_dir="/tmp/ds",
+        base_model_id=snofs_ref,
+        mode="style",
+    )
+    proc_style = yaml.safe_load(raw_style)["config"]["process"][0]
+    assert proc_style["datasets"][0]["resolution"] == [512, 768, 1024]
+    assert proc_style["model"]["name_or_path"] == snofs_ref
+    assert proc_style["train"]["lr_scheduler"] == "cosine"
 
     # Default quantize uses convrot8 for both DiT and Qwen3.5 TE
     raw_def = build_moss_aitoolkit_yaml(
