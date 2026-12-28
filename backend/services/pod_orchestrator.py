@@ -122,8 +122,52 @@ if ! "$PY" -c "import fastapi, uvicorn, httpx, huggingface_hub, hf_xet" >/dev/nu
   "$PY" -m pip install -q --no-cache-dir fastapi uvicorn httpx "huggingface_hub>=0.29" hf-xet
 fi
 
-if ! command -v aria2c >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
-  (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq aria2 >/dev/null 2>&1) || true
+if ! command -v aria2c >/dev/null 2>&1 || ! command -v gcc >/dev/null 2>&1; then
+  if command -v apt-get >/dev/null 2>&1; then
+    MISSING_PKGS=""
+    command -v aria2c >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS aria2"
+    command -v gcc >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS gcc"
+    echo "[fast-boot] Installing system packages:$MISSING_PKGS"
+    (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $MISSING_PKGS >/dev/null 2>&1) || true
+  fi
+fi
+
+# Start Pod Agent (:8189) and trigger /sync BEFORE ComfyUI upgrade so downloads run in parallel
+echo "[fast-boot] Starting Pod Agent on :8189..."
+"$PY" -m uvicorn agent:app --app-dir /tmp/studio-agent --host 0.0.0.0 --port 8189 &
+AGENT_PID=$!
+COMFY_PID=""
+trap 'kill "$AGENT_PID" ${COMFY_PID:+"$COMFY_PID"} 2>/dev/null || true' TERM INT
+
+if [ -n "${BOOTSTRAP_MANIFEST_B64:-}" ]; then
+  (
+    for _ in $(seq 1 60); do
+      if curl -sf http://127.0.0.1:8189/ping >/dev/null 2>&1; then break; fi
+      sleep 0.5
+    done
+    MANIFEST_JSON=$(printf '%s' "$BOOTSTRAP_MANIFEST_B64" | base64 -d)
+    AUTH_ARGS=()
+    if [ -n "${POD_AGENT_TOKEN:-}" ]; then AUTH_ARGS=(-H "Authorization: Bearer ${POD_AGENT_TOKEN}"); fi
+    curl -sf -X POST "http://127.0.0.1:8189/sync" -H "Content-Type: application/json" "${AUTH_ARGS[@]}" -d "$MANIFEST_JSON" || echo "[bootstrap] /sync failed"
+  ) &
+fi
+
+# Auto-upgrade ComfyUI in-place if MOSS-Image / int8_convrot support is missing
+if ! grep -q "moss_image" "$COMFY_DIR/comfy/model_detection.py" 2>/dev/null; then
+  echo "[fast-boot] Upgrading ComfyUI to latest master for MOSS-Image / int8_convrot support..."
+  UPGRADED=0
+  if [ -d "$COMFY_DIR/.git" ]; then
+    if git -C "$COMFY_DIR" fetch --depth 1 origin master && git -C "$COMFY_DIR" reset --hard origin/master; then
+      UPGRADED=1
+    fi
+  fi
+  if [ "$UPGRADED" -eq 0 ]; then
+    curl -sL https://github.com/comfyanonymous/ComfyUI/archive/refs/heads/master.tar.gz | tar -xz --strip-components=1 -C "$COMFY_DIR"
+  fi
+  if [ -f "$COMFY_DIR/requirements.txt" ]; then
+    grep -vE '^(torch|torchvision|torchaudio)([=<>!~ ]|$)' "$COMFY_DIR/requirements.txt" > /tmp/comfy_req_notorch.txt
+    "$PY" -m pip install -q --no-cache-dir -r /tmp/comfy_req_notorch.txt || true
+  fi
 fi
 
 # Clone all 4 required Krita AI Diffusion custom nodes if missing
@@ -142,28 +186,10 @@ if ! "$PY" -c "import einops, timm, skimage, cv2, fvcore, yacs" >/dev/null 2>&1;
   "$PY" -m pip install -q --no-cache-dir einops timm scikit-image opencv-python-headless fvcore yacs || true
 fi
 
-echo "[fast-boot] Starting Pod Agent on :8189..."
-"$PY" -m uvicorn agent:app --app-dir /tmp/studio-agent --host 0.0.0.0 --port 8189 &
-AGENT_PID=$!
-
 echo "[fast-boot] Starting ComfyUI on :8188..."
 "$PY" "$COMFY_DIR/main.py" --listen 0.0.0.0 --port 8188 --enable-cors-header "*" &
 COMFY_PID=$!
 
-if [ -n "${BOOTSTRAP_MANIFEST_B64:-}" ]; then
-  (
-    for _ in $(seq 1 60); do
-      if curl -sf http://127.0.0.1:8189/ping >/dev/null 2>&1; then break; fi
-      sleep 0.5
-    done
-    MANIFEST_JSON=$(printf '%s' "$BOOTSTRAP_MANIFEST_B64" | base64 -d)
-    AUTH_ARGS=()
-    if [ -n "${POD_AGENT_TOKEN:-}" ]; then AUTH_ARGS=(-H "Authorization: Bearer ${POD_AGENT_TOKEN}"); fi
-    curl -sf -X POST "http://127.0.0.1:8189/sync" -H "Content-Type: application/json" "${AUTH_ARGS[@]}" -d "$MANIFEST_JSON" || echo "[bootstrap] /sync failed"
-  ) &
-fi
-
-trap 'kill "$AGENT_PID" "$COMFY_PID" 2>/dev/null || true' TERM INT
 wait -n "$AGENT_PID" "$COMFY_PID"
 """
 
