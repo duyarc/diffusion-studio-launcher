@@ -615,3 +615,60 @@ def test_poll_train_job_registers_cloud_auto_published_lora(tmp_path: Path) -> N
         "trieudang_moss_step1250.safetensors",
         "trieudang_moss_step1500.safetensors",
     }
+
+
+def test_delete_lora_cleans_hf_private_file(tmp_path: Path, monkeypatch: Any) -> None:
+    import backend.routers.presets as presets_router
+    from backend.db import create_lora
+
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    deleted_paths: list[str] = []
+
+    def fake_del(settings: Settings, path_in_repo: str) -> tuple[bool, str | None]:
+        deleted_paths.append(path_in_repo)
+        return True, None
+
+    monkeypatch.setattr(presets_router, "_delete_hf_private_file", fake_del)
+    app.dependency_overrides[get_settings] = lambda: s
+    try:
+        client = TestClient(app)
+        l1 = create_lora(
+            s.db_path,
+            {
+                "name": "Copy 1",
+                "base_model": "MOSS Image",
+                "source": "hf_private",
+                "hf_repo_id": s.hf_private_repo,
+                "hf_filename": "loras/shared.safetensors",
+                "filename": "shared.safetensors",
+                "mirrored_hf_path": "loras/shared.safetensors",
+            },
+        )
+        l2 = create_lora(
+            s.db_path,
+            {
+                "name": "Copy 2",
+                "base_model": "MOSS Image",
+                "source": "hf_private",
+                "hf_repo_id": s.hf_private_repo,
+                "hf_filename": "loras/shared.safetensors",
+                "filename": "shared.safetensors",
+                "mirrored_hf_path": "loras/shared.safetensors",
+            },
+        )
+
+        # First delete keeps HF file because l2 still references it
+        r1 = client.delete(f"/api/loras/{l1['id']}")
+        assert r1.status_code == 200
+        assert r1.json()["hf_deleted"] is False
+        assert deleted_paths == []
+
+        # Second delete removes HF file as no remaining row references it
+        r2 = client.delete(f"/api/loras/{l2['id']}")
+        assert r2.status_code == 200
+        assert r2.json()["hf_deleted"] is True
+        assert deleted_paths == ["loras/shared.safetensors"]
+        assert list_loras(s.db_path) == []
+    finally:
+        app.dependency_overrides.clear()

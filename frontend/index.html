@@ -3235,11 +3235,20 @@
       renderTemplates();
     }
     async function removeLora(id) {
-      if (!confirm("Xóa LoRA này?")) return;
+      const found = state.loras.find((l) => l.id === id);
+      const hasHf = !!(found?.mirrored_hf_path || found?.source === "hf_private");
+      const msg = hasHf
+        ? `Xóa LoRA "${found?.name || ""}" khỏi Kho và xóa luôn file trên Hugging Face Private?`
+        : "Xóa LoRA này?";
+      if (!confirm(msg)) return;
       try {
-        await api(`/api/loras/${id}`, { method: "DELETE" });
+        const res = await api(`/api/loras/${id}`, { method: "DELETE" });
+        state.studioLoras = state.studioLoras.filter((l) => l.id !== id);
         await loadLoras();
-        showToast("Đã xóa LoRA.");
+        if (typeof renderStudioControls === "function") renderStudioControls();
+        if (res?.hf_error) showToast("Đã xóa LoRA local, nhưng xóa trên HF lỗi: " + res.hf_error, true);
+        else if (res?.hf_deleted) showToast("Đã xóa LoRA và dọn file trên HF Private.");
+        else showToast("Đã xóa LoRA.");
       } catch (e) { showToast(e.message, true); }
     }
 
