@@ -2482,7 +2482,7 @@
         loadTrainJobs();
       }
       if (name === "studio") {
-        renderStudioControls();
+        loadLoras().then(() => renderStudioControls()).catch(() => renderStudioControls());
         loadStudioImages();
       }
     }
@@ -4617,7 +4617,7 @@
         renderTrainView();
         if (!["uploading", "running"].includes(job.status)) {
           stopTrainPolling();
-          await loadTrainJobs();
+          await Promise.all([loadTrainJobs(), loadLoras()]);
           if (job.status === "completed") showToast("Đã train xong LoRA! Chọn mốc đẹp nhất và bấm Lưu mốc.");
           else if (job.status === "failed") showToast(job.error || "Train thất bại.", true);
         }
@@ -4927,12 +4927,13 @@
       renderStudioProgress();
     }
 
-    function toggleStudioLoraPicker() {
+    async function toggleStudioLoraPicker() {
       const picker = $("st-lora-picker");
       if (picker.style.display === "block") {
         picker.style.display = "none";
         return;
       }
+      try { await loadLoras(); } catch {}
       const selected = new Set(state.studioLoras.map((l) => l.id));
       const avail = state.loras.filter((l) => !selected.has(l.id));
       if (!avail.length) {
