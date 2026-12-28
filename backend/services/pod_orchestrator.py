@@ -230,10 +230,8 @@ if [ -z "$AITK_DIR" ]; then
   git clone --depth 1 https://github.com/ostris/ai-toolkit.git /opt/ai-toolkit
   AITK_DIR="/opt/ai-toolkit"
 fi
-if [ ! -d "$AITK_DIR/extensions_built_in/diffusion_models/moss_image" ]; then
-  echo "[train-boot] Updating ai-toolkit for moss_image support..."
-  timeout 60 git -C "$AITK_DIR" pull --ff-only || true
-fi
+echo "[train-boot] Updating ai-toolkit for latest moss_image fixes..."
+timeout 45 git -C "$AITK_DIR" pull --ff-only || true
 export AITK_DIR
 echo "[train-boot] AITK_DIR=$AITK_DIR"
 

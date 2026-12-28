@@ -131,6 +131,7 @@ def build_moss_aitoolkit_yaml(
                         "gradient_accumulation_steps": 1,
                         "train_unet": True,
                         "train_text_encoder": False,
+                        "cache_text_embeddings": True,
                         "gradient_checkpointing": True,
                         "noise_scheduler": "flowmatch",
                         "optimizer": "adamw8bit",
@@ -144,6 +145,7 @@ def build_moss_aitoolkit_yaml(
                         "width": 896,
                         "height": 1152,
                         "prompts": prompts,
+                        "neg": "",
                         "seed": 42,
                         "walk_seed": True,
                         "guidance_scale": 3.5,
@@ -363,7 +365,7 @@ def list_all_train_jobs(settings: Settings) -> list[dict[str, Any]]:
             {
                 **j,
                 "samples": _decorate_samples(j["id"], j.get("samples") or []),
-                "logs_tail": [],
+                "logs_tail": list(j.get("logs_tail") or []),
                 "elapsed_s": _parse_elapsed_s(j),
                 "pod_cost_usd": float(sess.get("estimated_cost_usd") or 0.0) if sess else 0.0,
                 "pod_stage": sess.get("status") if sess else None,
@@ -412,6 +414,7 @@ def poll_train_job(
                     "checkpoints": list(st.get("checkpoints") or []),
                     "samples": decorated,
                     "error": st.get("error"),
+                    "logs_tail": list(st.get("logs_tail") or []),
                 }
                 if remote_status in ("completed", "failed", "cancelled") and not job.get("finished_at"):
                     updates["finished_at"] = utc_now_iso()
@@ -425,7 +428,7 @@ def poll_train_job(
 
     return {
         **job,
-        "logs_tail": logs_tail,
+        "logs_tail": logs_tail or list(job.get("logs_tail") or []),
         "elapsed_s": elapsed_s,
         "pod_cost_usd": float(sess.get("estimated_cost_usd") or 0.0) if sess else 0.0,
         "pod_stage": sess.get("status") if sess else None,

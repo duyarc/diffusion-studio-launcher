@@ -539,6 +539,7 @@ def init_db(db_path: Path) -> None:
                 saved_lora_id INTEGER,
                 saved_step INTEGER,
                 error TEXT,
+                logs_tail_json TEXT NOT NULL DEFAULT '[]',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 finished_at TEXT
@@ -571,6 +572,10 @@ def init_db(db_path: Path) -> None:
               AND (image_override IS NULL OR image_override = '')
             """
         )
+        try:
+            conn.execute("ALTER TABLE train_jobs ADD COLUMN logs_tail_json TEXT NOT NULL DEFAULT '[]'")
+        except sqlite3.OperationalError:
+            pass
         now = utc_now_iso()
         for tpl in BUILTIN_TEMPLATES:
             conn.execute(
@@ -1249,6 +1254,7 @@ def _row_to_train_job(row: sqlite3.Row) -> dict[str, Any]:
         "saved_lora_id": int(row["saved_lora_id"]) if row["saved_lora_id"] is not None else None,
         "saved_step": int(row["saved_step"]) if row["saved_step"] is not None else None,
         "error": row["error"] or None,
+        "logs_tail": json.loads(row["logs_tail_json"] or "[]") if "logs_tail_json" in row.keys() else [],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "finished_at": row["finished_at"] or None,
@@ -1324,6 +1330,8 @@ def update_train_job(db_path: Path, job_id: str, **updates: Any) -> dict[str, An
             mapped["samples_json"] = json.dumps(v or [])
         elif k == "checkpoints":
             mapped["checkpoints_json"] = json.dumps(v or [])
+        elif k == "logs_tail":
+            mapped["logs_tail_json"] = json.dumps(list(v or [])[-120:])
         else:
             mapped[k] = v
     cols = ", ".join(f"{k} = ?" for k in mapped.keys())
