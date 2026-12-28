@@ -7,7 +7,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     COMFY_MODELS_DIR=/opt/ComfyUI/models
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        aria2 git curl libgl1 libglib2.0-0 \
+        aria2 git curl build-essential libgl1 libglib2.0-0 \
+    && gcc --version \
     && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir \
