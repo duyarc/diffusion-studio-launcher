@@ -1926,8 +1926,13 @@
           <div class="panel-head">
             <span class="panel-title">Tiến độ &amp; Sample <i class="tip" tabindex="0" data-tip="So sánh ảnh giữa các mốc step rồi bấm Lưu mốc giống mặt nhất lên HF Private. Pod train sẽ tự tắt ngay sau khi lưu.">i</i></span>
             <div class="row-flex">
-              <select id="tr-job-select" style="display:none;width:auto;max-width:240px;padding:4px 8px;font-size:12px;" onchange="selectTrainJob(this.value)"></select>
-              <button id="btn-tr-del" class="btn-ghost btn-icon" style="display:none;" type="button" title="Xóa lịch sử job" aria-label="Xóa job" onclick="deleteCurrentTrainJob()">×</button>
+              <select id="tr-job-select" style="display:none;width:auto;max-width:280px;padding:4px 8px;font-size:12px;" onchange="selectTrainJob(this.value)"></select>
+              <div id="tr-menu-wrap" class="ds-menu-wrap" style="display:none;">
+                <button id="btn-tr-menu" class="btn-ghost btn-icon" type="button" title="Tùy chọn phiên train" aria-label="Tùy chọn phiên train" aria-haspopup="menu" aria-expanded="false" onclick="toggleTrainMenu(event)">⋯</button>
+                <div id="tr-menu-pop" class="ds-menu-pop" role="menu">
+                  <button type="button" class="ds-menu-item danger" role="menuitem" onclick="closeTrainMenu();deleteCurrentTrainJob()">Xóa phiên</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1942,7 +1947,7 @@
           <div id="tr-err-banner" class="banner err" style="margin:12px 14px 0;"></div>
 
           <div id="tr-milestones" class="tr-milestones">
-            <div class="empty">Chọn bộ Dataset ở cột trái và bấm Bắt đầu Train.</div>
+            <div class="empty">Chọn bộ ảnh ở cột trái và bấm Bắt đầu Train.</div>
           </div>
 
           <div class="tr-log-wrap">
@@ -2501,6 +2506,7 @@
         d.closest("tr")?.classList.remove("menu-open");
       });
       closeDatasetMenu();
+      closeTrainMenu();
     }
     function toggleMenu(ev, id) {
       ev.stopPropagation();
@@ -2957,7 +2963,6 @@
       const stageEl = $("active-chip-stage");
       let stageTxt = "";
       if (live.error) stageTxt = "Lỗi";
-      else if (live.training_status === "running") stageTxt = "Đang train";
       else if (isBooting) stageTxt = STAGE_LABELS_VI[live.stage] || live.stage;
       if (stageTxt) {
         stageEl.style.display = "inline";
@@ -3467,6 +3472,26 @@
       ev.stopPropagation();
       const pop = $("ds-menu-pop");
       const btn = $("btn-ds-menu");
+      if (!pop || !btn || btn.disabled) return;
+      const willOpen = !pop.classList.contains("open");
+      closeAllMenus();
+      if (willOpen) {
+        pop.classList.add("open");
+        btn.setAttribute("aria-expanded", "true");
+      }
+    }
+
+    function closeTrainMenu() {
+      const pop = $("tr-menu-pop");
+      const btn = $("btn-tr-menu");
+      if (pop) pop.classList.remove("open");
+      if (btn) btn.setAttribute("aria-expanded", "false");
+    }
+
+    function toggleTrainMenu(ev) {
+      ev.stopPropagation();
+      const pop = $("tr-menu-pop");
+      const btn = $("btn-tr-menu");
       if (!pop || !btn || btn.disabled) return;
       const willOpen = !pop.classList.contains("open");
       closeAllMenus();
@@ -4515,23 +4540,44 @@
       }
     }
 
+    function formatTrainJobOption(j) {
+      let hhmm = "";
+      if (j.created_at) {
+        try {
+          const dt = new Date(j.created_at);
+          if (!Number.isNaN(dt.getTime())) {
+            hhmm = dt.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
+          }
+        } catch {}
+      }
+      const stMap = {
+        running: "Đang chạy",
+        uploading: "Đang tải lên",
+        failed: "Lỗi",
+        cancelled: "Đã dừng",
+        completed: "",
+      };
+      const stLabel = stMap[j.status] ?? (j.status || "");
+      return `${j.lora_name}${hhmm ? ` · ${hhmm}` : ""}${stLabel ? ` · ${stLabel}` : ""}`;
+    }
+
     async function loadTrainJobs() {
       try {
         state.trainJobs = await api("/api/train/jobs");
         const sel = $("tr-job-select");
-        const delBtn = $("btn-tr-del");
+        const menuWrap = $("tr-menu-wrap");
         if (!state.trainJobs.length) {
           sel.style.display = "none";
-          delBtn.style.display = "none";
+          if (menuWrap) menuWrap.style.display = "none";
+          closeTrainMenu();
           state.currentTrainJobId = null;
           state.currentTrainJob = null;
           renderTrainView();
           return;
         }
         sel.style.display = "inline-block";
-        delBtn.style.display = "inline-flex";
         sel.innerHTML = state.trainJobs.map((j) =>
-          `<option value="${esc(j.id)}">${esc(j.lora_name)} · ${esc(j.status)}</option>`
+          `<option value="${esc(j.id)}">${esc(formatTrainJobOption(j))}</option>`
         ).join("");
         if (!state.currentTrainJobId || !state.trainJobs.some((j) => j.id === state.currentTrainJobId)) {
           state.currentTrainJobId = state.trainJobs[0].id;
@@ -4588,15 +4634,29 @@
       const progBar = $("tr-prog-bar");
       const errBanner = $("tr-err-banner");
 
+      const menuWrap = $("tr-menu-wrap");
+      if (menuWrap) {
+        if (job && !isRunning) {
+          menuWrap.style.display = "inline-flex";
+        } else {
+          menuWrap.style.display = "none";
+          closeTrainMenu();
+        }
+      }
+
       if (isRunning) {
         const pct = job.steps ? Math.min(100, Math.round((job.current_step / job.steps) * 100)) : 0;
         const lossTxt = job.loss != null ? ` · Loss ${Number(job.loss).toFixed(4)}` : "";
-        const costTxt = job.pod_cost_usd ? ` · $${Number(job.pod_cost_usd).toFixed(2)}` : "";
+        const curStep = Number(job.current_step || 0);
         progBar.style.display = "block";
-        $("tr-prog-label").textContent = job.status === "uploading"
-          ? "Đang gửi bộ ảnh lên máy Train..."
-          : `Step ${Number(job.current_step || 0).toLocaleString("en-US")} / ${Number(job.steps || 0).toLocaleString("en-US")}`;
-        $("tr-prog-stats").textContent = `${pct}%${lossTxt} · ${fmtDuration(job.elapsed_s)}${costTxt}`;
+        if (job.status === "uploading") {
+          $("tr-prog-label").innerHTML = `${POD_MATRIX_SM_HTML}Đang gửi bộ ảnh lên máy Train...`;
+        } else if (curStep === 0) {
+          $("tr-prog-label").innerHTML = `${POD_MATRIX_SM_HTML}Đang nạp model &amp; cache ảnh...`;
+        } else {
+          $("tr-prog-label").textContent = `Step ${curStep.toLocaleString("en-US")} / ${Number(job.steps || 0).toLocaleString("en-US")}`;
+        }
+        $("tr-prog-stats").textContent = `${pct}%${lossTxt} · ${fmtDuration(job.elapsed_s)}`;
         $("tr-prog-fill").style.width = `${Math.max(4, pct)}%`;
         startBtn.textContent = "Dừng Train";
         startBtn.className = "btn-danger-ghost btn-block";
@@ -4643,7 +4703,7 @@
 
       const box = $("tr-milestones");
       if (!job) {
-        box.innerHTML = `<div class="empty">Chọn bộ Dataset ở cột trái và bấm Bắt đầu Train.</div>`;
+        box.innerHTML = `<div class="empty">Chọn bộ ảnh ở cột trái và bấm Bắt đầu Train.</div>`;
         return;
       }
       const ckpts = job.checkpoints || [];
@@ -4794,6 +4854,9 @@
 
     async function deleteCurrentTrainJob() {
       if (!state.currentTrainJobId) return;
+      if (state.currentTrainJob && ["uploading", "running"].includes(state.currentTrainJob.status)) {
+        return showToast("Dừng phiên train trước khi xóa.", true);
+      }
       if (!confirm("Xóa lịch sử job train này?")) return;
       try {
         await api(`/api/train/jobs/${encodeURIComponent(state.currentTrainJobId)}`, { method: "DELETE" });
