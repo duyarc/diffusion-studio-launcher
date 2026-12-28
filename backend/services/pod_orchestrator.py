@@ -522,6 +522,7 @@ def launch_pod_session(
                 if (g["gpu_id"], g["cloud"]) != (primary_gpu, primary_cloud)
                 and not g.get("is_mig")
                 and g["stock_status"] != "Unknown"
+                and (primary_cloud != "SECURE" or g["cloud"] == "SECURE")
                 and float(g["price_per_hr"]) <= float(request.max_fallback_price_usd)
             ][:4]
             for cand in candidates:

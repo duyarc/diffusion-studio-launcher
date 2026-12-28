@@ -58,7 +58,7 @@ def test_api_health_no_secrets_and_crud(tmp_path: Path) -> None:
         ui = client.get("/")
         assert ui.status_code == 200
         assert "Diffusion Studio" in ui.text
-        for tab_label in ("1. Dataset", "2. Train LoRA", "3. Tạo &amp; Sửa", "4. Templates"):
+        for tab_label in ("1. Dataset", "2. Train LoRA", "3. Tạo &amp; Sửa", "4. Pods"):
             assert tab_label in ui.text
 
         # Preset list has built-ins
@@ -328,6 +328,35 @@ def test_auto_fallback_success_and_no_gpu_error(tmp_path: Path) -> None:
     assert sess["cloud"] == "SECURE"
     assert sess["fallback_used"] is True
     assert "A40" in (sess["fallback_message"] or "")
+
+    # Case 1b: SECURE primary out of stock -> never downgrades to cheaper COMMUNITY GPU
+    sec_attempts: list[tuple[str, str]] = []
+
+    def rp_ok_on_a40_sec(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        sec_attempts.append((body["gpu"]["id"], body["cloud"]))
+        if body["gpu"]["id"] == "NVIDIA A40" and body["cloud"] == "SECURE":
+            return httpx.Response(200, json={"id": "fb-sec-1", "status": "RUNNING"})
+        return httpx.Response(
+            400,
+            json={"detail": "There are no longer any instances available with the requested specifications."},
+        )
+
+    sess_sec = launch_pod_session(
+        settings,
+        PodLaunchRequest(
+            preset_id="moss-image-sft-int8",
+            gpu_id="NVIDIA RTX A5000",
+            cloud="SECURE",
+            auto_fallback=True,
+            max_fallback_price_usd=0.75,
+        ),
+        runpod_client=RunPodClient(api_key="rp_secret", transport=httpx.MockTransport(rp_ok_on_a40_sec)),
+        graphql_transport=gql_transport,
+    )
+    assert sec_attempts == [("NVIDIA RTX A5000", "SECURE"), ("NVIDIA A40", "SECURE")]
+    assert sess_sec["pod_id"] == "fb-sec-1"
+    assert sess_sec["cloud"] == "SECURE"
 
     # Case 2: All within-budget candidates fail -> raises NoGpuAvailableError listing ALL available GPUs (incl. H200)
     def rp_always_full(request: httpx.Request) -> httpx.Response:

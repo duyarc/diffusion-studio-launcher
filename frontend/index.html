@@ -988,7 +988,7 @@
         <button class="nav-tab active" data-tab="dataset" onclick="switchTab('dataset')">1. Dataset</button>
         <button class="nav-tab" data-tab="train" onclick="switchTab('train')">2. Train LoRA</button>
         <button class="nav-tab" data-tab="studio" onclick="switchTab('studio')">3. Tạo &amp; Sửa</button>
-        <button class="nav-tab" data-tab="templates" onclick="switchTab('templates')">4. Templates</button>
+        <button class="nav-tab" data-tab="templates" onclick="switchTab('templates')">4. Pods</button>
       </nav>
     </div>
 
@@ -1124,13 +1124,13 @@
       </div>
     </section>
 
-    <!-- TAB 4: Templates -->
+    <!-- TAB 4: Pods -->
     <section id="view-templates" class="view">
       <div class="subbar">
         <div class="subtabs" role="tablist">
-          <button class="subtab active" data-subtab="tpl" onclick="switchSubtab('tpl')">Pod Templates</button>
-          <button class="subtab" data-subtab="vault" onclick="switchSubtab('vault')">Kho Model &amp; LoRA</button>
-          <button class="subtab" data-subtab="pods" onclick="switchSubtab('pods')">Pod &amp; Chi phí</button>
+          <button class="subtab active" data-subtab="tpl" onclick="switchSubtab('tpl')">Templates</button>
+          <button class="subtab" data-subtab="vault" onclick="switchSubtab('vault')">Model &amp; LoRA</button>
+          <button class="subtab" data-subtab="pods" onclick="switchSubtab('pods')">Đang chạy &amp; Chi phí</button>
         </div>
         <div id="sub-actions-tpl" style="display:flex;gap:8px;">
           <button class="btn-sm" onclick="showAvailableGpus(true)">GPU trống</button>
