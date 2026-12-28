@@ -13,7 +13,7 @@ class Settings(BaseSettings):
 
     runpod_api_key: str = ""
     runpod_api_base: str = "https://api.runpod.io/v2"
-    runpod_default_image: str = "ghcr.io/duyarc/diffusion-studio-pod:latest"
+    runpod_default_image: str = "runpod/comfyui:latest"
     runpod_default_gpu: str = "NVIDIA GeForce RTX 4090"
     runpod_default_cloud: str = "COMMUNITY"
     runpod_default_disk_gb: int = 45

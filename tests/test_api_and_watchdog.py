@@ -413,3 +413,72 @@ def test_mirror_path_persisted_for_preset_and_reused(tmp_path: Path) -> None:
     assert manifest["items"][0]["repo_id"] == "alice/models"
     assert manifest["items"][0]["repo_filename"] == "diffusion_models/custom_int8.safetensors"
 
+
+def test_fast_boot_injection_and_moss_path_migration(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "studio.db"
+    init_db(db_path)
+
+    # Simulate legacy custom preset carrying split_files/ prefix on Comfy-Org/MOSS-Image
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            "INSERT INTO presets (id, name, base_model, description, recommended_gpu, estimated_vram_gb, files_json, is_builtin, created_at) "
+            "VALUES ('old-moss', 'Old Moss', 'MOSS Image', '', 'NVIDIA GeForce RTX 4090', 20, ?, 0, '2026-01-01T00:00:00Z')",
+            (
+                json.dumps(
+                    [
+                        {
+                            "source": "hf_public",
+                            "target_folder": "text_encoders",
+                            "filename": "qwen3.5_9b_w4a8_gptq.safetensors",
+                            "repo_id": "Comfy-Org/MOSS-Image",
+                            "repo_filename": "split_files/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
+                        },
+                        {
+                            "source": "hf_public",
+                            "target_folder": "vae",
+                            "filename": "flux2-vae.safetensors",
+                            "repo_id": "Comfy-Org/MOSS-Image",
+                            "repo_filename": "split_files/vae/flux2-vae.safetensors",
+                        },
+                    ]
+                ),
+            ),
+        )
+        conn.commit()
+
+    init_db(db_path)
+    from backend.db import get_preset
+    migrated = get_preset(db_path, "old-moss")
+    assert migrated is not None
+    assert migrated["files"][0]["repo_filename"] == "text_encoders/qwen3.5_9b_w4a8_gptq.safetensors"
+    assert migrated["files"][1]["repo_filename"] == "vae/flux2-vae.safetensors"
+
+    # Fast-Boot injection triggers on runpod/comfyui:latest
+    settings = Settings(
+        db_path=db_path,
+        runpod_api_key="rp_secret",
+        runpod_default_image="runpod/comfyui:latest",
+    )
+    captured: dict = {}
+
+    def rp_handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"id": "fast-pod-1", "status": "RUNNING"})
+
+    from backend.models import PodLaunchRequest
+    from backend.services.pod_orchestrator import launch_pod_session
+
+    sess = launch_pod_session(
+        settings,
+        PodLaunchRequest(preset_id="moss-image-sft-int8"),
+        runpod_client=RunPodClient(api_key="rp_secret", transport=httpx.MockTransport(rp_handler)),
+    )
+    assert sess["pod_id"] == "fast-pod-1"
+    assert captured["image"] == "runpod/comfyui:latest"
+    assert captured["entrypoint"] == ["/bin/bash", "-c"]
+    assert len(captured["cmd"]) == 1
+    assert "POD_AGENT_B64" in captured["env"]
+    assert "REFRESH_NODE_B64" in captured["env"]
+

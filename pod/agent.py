@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import threading
 import time
+import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -47,6 +49,7 @@ class SyncItem(BaseModel):
     repo_id: str | None = None
     repo_filename: str | None = None
     civitai_version_id: int | None = None
+    download_url: str | None = None
     url: str | None = None
     expected_sha256: str | None = None
     mirror_to_hf_private: bool = False
@@ -217,6 +220,28 @@ def _download_http_stream(url: str, target: Path, headers: dict[str, str] | None
     tmp_path.replace(target)
 
 
+_TOKEN_REDACT_RE = re.compile(r"([?&]token=)[^&\s\"']+", re.IGNORECASE)
+
+
+def _redact_secrets(text: str) -> str:
+    return _TOKEN_REDACT_RE.sub(r"\1***", str(text or ""))
+
+
+def _build_civitai_download_url(item: SyncItem, api_key: str | None) -> str:
+    base_url = (item.download_url or "").strip()
+    if not base_url:
+        if not item.civitai_version_id:
+            raise ValueError("civitai_version_id or download_url is required for civitai source")
+        base_url = f"https://civitai.com/api/download/models/{int(item.civitai_version_id)}"
+    if api_key:
+        parsed = urllib.parse.urlsplit(base_url)
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        qs["token"] = [api_key]
+        new_query = urllib.parse.urlencode(qs, doseq=True)
+        return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment))
+    return base_url
+
+
 def _download_with_aria2_or_http(url: str, target: Path, bearer_token: str | None = None) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     headers = {"Authorization": f"Bearer {bearer_token}"} if bearer_token else {}
@@ -242,7 +267,8 @@ def _download_with_aria2_or_http(url: str, target: Path, bearer_token: str | Non
         cmd.append(url)
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
-            raise RuntimeError(f"aria2c failed ({proc.returncode}): {proc.stderr.strip()[:400]}")
+            err_tail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-400:]
+            raise RuntimeError(f"aria2c failed ({proc.returncode}): {_redact_secrets(err_tail)}")
         return
     _download_http_stream(url, target, headers=headers)
 
@@ -300,11 +326,10 @@ def _process_sync_item(job_id: str, index: int, item: SyncItem) -> None:
             if item.source in ("hf_public", "hf_private"):
                 _download_from_hf(item, target)
             elif item.source == "civitai":
-                if not item.civitai_version_id:
-                    raise ValueError("civitai_version_id is required for civitai source")
-                url = f"https://civitai.com/api/download/models/{int(item.civitai_version_id)}"
                 token = os.getenv("CIVITAI_API_KEY", "").strip() or None
-                _download_with_aria2_or_http(url, target, bearer_token=token)
+                url = _build_civitai_download_url(item, token)
+                # Pass ?token= instead of Authorization header so Cloudflare R2 redirects do not fail with 400
+                _download_with_aria2_or_http(url, target, bearer_token=None)
             elif item.source == "direct_url":
                 if not item.url:
                     raise ValueError("url is required for direct_url source")
@@ -418,7 +443,12 @@ def list_models() -> dict[str, Any]:
         if not folder_path.exists():
             continue
         for entry in sorted(folder_path.iterdir()):
-            if entry.is_file() and not entry.name.endswith(".part"):
+            if (
+                entry.is_file()
+                and not entry.name.endswith(".part")
+                and not entry.name.startswith("put_")
+                and entry.stat().st_size > 0
+            ):
                 items.append(
                     {
                         "folder": folder,

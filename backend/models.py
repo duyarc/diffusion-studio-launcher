@@ -14,6 +14,7 @@ class ModelFileSpec(BaseModel):
     repo_id: str | None = None
     repo_filename: str | None = None
     civitai_version_id: int | None = None
+    download_url: str | None = None
     url: str | None = None
     expected_sha256: str | None = None
     size_label: str | None = None

@@ -226,6 +226,8 @@ class RunPodClient:
         stop_at: str,
         env: dict[str, str],
         ports: list[str] | None = None,
+        entrypoint: list[str] | None = None,
+        cmd: list[str] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "name": name,
@@ -237,6 +239,10 @@ class RunPodClient:
             "ports": ports or ["8188/http", "8189/http"],
             "env": env,
         }
+        if entrypoint is not None:
+            payload["entrypoint"] = entrypoint
+        if cmd is not None:
+            payload["cmd"] = cmd
         return self._request("POST", "/pods", json_body=payload)
 
     def get_pod(self, pod_id: str) -> dict[str, Any]:

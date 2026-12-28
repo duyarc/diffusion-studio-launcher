@@ -122,3 +122,31 @@ def test_sync_job_hash_verify_mirror_and_refresh(tmp_path: Path, monkeypatch) ->
     assert models == [
         {"folder": "loras", "filename": "test_style.safetensors", "size_bytes": len(payload_bytes)}
     ]
+
+
+def test_civitai_uses_token_query_param_and_filters_placeholders(tmp_path: Path, monkeypatch) -> None:
+    agent = _load_pod_agent()
+    monkeypatch.setattr(agent, "COMFY_MODELS_DIR", tmp_path)
+    monkeypatch.setenv("POD_AGENT_TOKEN", "tok-2")
+
+    item = agent.SyncItem(
+        source="civitai",
+        target_folder="diffusion_models",
+        filename="model_int8.safetensors",
+        civitai_version_id=3517531,
+        download_url="https://civitai.com/api/download/models/3517531?type=Model&format=SafeTensor",
+    )
+    url = agent._build_civitai_download_url(item, "my_civ_secret")
+    assert "token=my_civ_secret" in url
+    assert "type=Model" in url
+    assert agent._redact_secrets(f"failed url={url}") == "failed url=https://civitai.com/api/download/models/3517531?type=Model&format=SafeTensor&token=***"
+
+    # Placeholder files (0 bytes or put_*) are hidden from /models
+    loras_dir = tmp_path / "loras"
+    loras_dir.mkdir(parents=True, exist_ok=True)
+    (loras_dir / "put_loras_here").write_bytes(b"")
+    (loras_dir / "real.safetensors").write_bytes(b"abc")
+
+    client = TestClient(agent.app)
+    models = client.get("/models", headers={"Authorization": "Bearer tok-2"}).json()["models"]
+    assert models == [{"folder": "loras", "filename": "real.safetensors", "size_bytes": 3}]

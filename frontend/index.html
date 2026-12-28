@@ -1359,6 +1359,7 @@
               target_folder: data.type === "LORA" ? "loras" : "diffusion_models",
               filename: f0.filename,
               civitai_version_id: v.version_id,
+              download_url: f0.download_url || null,
               expected_sha256: f0.sha256,
               size_label: fmtBytes(f0.size_bytes),
             }],

@@ -27,7 +27,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
                 "target_folder": "diffusion_models",
                 "filename": "moss_image_sft_int8_convrot.safetensors",
                 "repo_id": "Comfy-Org/MOSS-Image",
-                "repo_filename": "split_files/diffusion_models/moss_image_sft_int8_convrot.safetensors",
+                "repo_filename": "diffusion_models/moss_image_sft_int8_convrot.safetensors",
                 "size_label": "~5.3 GB",
             },
             {
@@ -35,7 +35,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
                 "target_folder": "text_encoders",
                 "filename": "qwen3.5_9b_w4a8_gptq.safetensors",
                 "repo_id": "Comfy-Org/MOSS-Image",
-                "repo_filename": "split_files/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
+                "repo_filename": "text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
                 "size_label": "~5.5 GB",
             },
             {
@@ -43,7 +43,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
                 "target_folder": "vae",
                 "filename": "flux2-vae.safetensors",
                 "repo_id": "Comfy-Org/MOSS-Image",
-                "repo_filename": "split_files/vae/flux2-vae.safetensors",
+                "repo_filename": "vae/flux2-vae.safetensors",
                 "size_label": "~0.3 GB",
             },
         ],
@@ -59,24 +59,24 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
             {
                 "source": "hf_public",
                 "target_folder": "diffusion_models",
-                "filename": "z_image_turbo_bf16.safetensors",
-                "repo_id": "Comfy-Org/z_image_turbo",
-                "repo_filename": "split_files/diffusion_models/z_image_turbo_bf16.safetensors",
-                "size_label": "~12.0 GB",
+                "filename": "z_image_turbo_int8_convrot.safetensors",
+                "repo_id": "Comfy-Org/Z-Image-Turbo",
+                "repo_filename": "split_files/diffusion_models/z_image_turbo_int8_convrot.safetensors",
+                "size_label": "~6.0 GB",
             },
             {
                 "source": "hf_public",
                 "target_folder": "text_encoders",
-                "filename": "qwen_3_4b.safetensors",
-                "repo_id": "Comfy-Org/z_image_turbo",
-                "repo_filename": "split_files/text_encoders/qwen_3_4b.safetensors",
-                "size_label": "~7.5 GB",
+                "filename": "qwen_3_4b_fp8_mixed.safetensors",
+                "repo_id": "Comfy-Org/Z-Image-Turbo",
+                "repo_filename": "split_files/text_encoders/qwen_3_4b_fp8_mixed.safetensors",
+                "size_label": "~4.0 GB",
             },
             {
                 "source": "hf_public",
                 "target_folder": "vae",
                 "filename": "ae.safetensors",
-                "repo_id": "Comfy-Org/z_image_turbo",
+                "repo_id": "Comfy-Org/Z-Image-Turbo",
                 "repo_filename": "split_files/vae/ae.safetensors",
                 "size_label": "~0.3 GB",
             },
@@ -94,7 +94,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
                 "source": "hf_public",
                 "target_folder": "diffusion_models",
                 "filename": "qwen_image_edit_fp8_e4m3fn.safetensors",
-                "repo_id": "Comfy-Org/Qwen-Image-Edit_ComfyUI",
+                "repo_id": "Comfy-Org/Qwen-Image-Edit",
                 "repo_filename": "split_files/diffusion_models/qwen_image_edit_fp8_e4m3fn.safetensors",
                 "size_label": "~19.0 GB",
             },
@@ -102,7 +102,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
                 "source": "hf_public",
                 "target_folder": "text_encoders",
                 "filename": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
-                "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+                "repo_id": "Comfy-Org/Qwen-Image",
                 "repo_filename": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
                 "size_label": "~8.8 GB",
             },
@@ -110,7 +110,7 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
                 "source": "hf_public",
                 "target_folder": "vae",
                 "filename": "qwen_image_vae.safetensors",
-                "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+                "repo_id": "Comfy-Org/Qwen-Image",
                 "repo_filename": "split_files/vae/qwen_image_vae.safetensors",
                 "size_label": "~0.25 GB",
             },
@@ -118,35 +118,35 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
     },
     {
         "id": "flux2-klein-9b",
-        "name": "FLUX.2 Klein 9B",
-        "base_model": "Flux.2 Klein 9B",
-        "description": "Compact fast FLUX.2 generation and editing preset. Customize weights or mirror quantized variants into your HF Private repo.",
+        "name": "FLUX.2 Klein 4B",
+        "base_model": "Flux.2 Klein 4B",
+        "description": "Compact fast Apache 2.0 FLUX.2 generation and editing preset (official Comfy-Org repo). Replace weights via importer for 9B community models.",
         "recommended_gpu": "NVIDIA GeForce RTX 4090",
-        "estimated_vram_gb": 20,
+        "estimated_vram_gb": 16,
         "files": [
             {
                 "source": "hf_public",
                 "target_folder": "vae",
                 "filename": "flux2-vae.safetensors",
-                "repo_id": "Comfy-Org/MOSS-Image",
+                "repo_id": "Comfy-Org/Flux-2-Klein-4B",
                 "repo_filename": "split_files/vae/flux2-vae.safetensors",
                 "size_label": "~0.3 GB",
             },
             {
                 "source": "hf_public",
                 "target_folder": "text_encoders",
-                "filename": "qwen_3_8b_fp8mixed.safetensors",
-                "repo_id": "Comfy-Org/flux2-klein",
-                "repo_filename": "split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors",
-                "size_label": "~8.2 GB",
+                "filename": "qwen_3_4b.safetensors",
+                "repo_id": "Comfy-Org/Flux-2-Klein-4B",
+                "repo_filename": "split_files/text_encoders/qwen_3_4b.safetensors",
+                "size_label": "~7.5 GB",
             },
             {
                 "source": "hf_public",
                 "target_folder": "diffusion_models",
-                "filename": "flux-2-klein-9b-fp8.safetensors",
-                "repo_id": "Comfy-Org/flux2-klein",
-                "repo_filename": "split_files/diffusion_models/flux-2-klein-9b-fp8.safetensors",
-                "size_label": "~9.5 GB",
+                "filename": "flux-2-klein-4b.safetensors",
+                "repo_id": "Comfy-Org/Flux-2-Klein-4B",
+                "repo_filename": "split_files/diffusion_models/flux-2-klein-4b.safetensors",
+                "size_label": "~8.0 GB",
             },
         ],
     },
@@ -160,7 +160,7 @@ SHARED_ARCH_DEPS: dict[str, list[dict[str, Any]]] = {
             "target_folder": "text_encoders",
             "filename": "qwen3.5_9b_w4a8_gptq.safetensors",
             "repo_id": "Comfy-Org/MOSS-Image",
-            "repo_filename": "split_files/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
+            "repo_filename": "text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
             "size_label": "~5.5 GB",
         },
         {
@@ -168,7 +168,7 @@ SHARED_ARCH_DEPS: dict[str, list[dict[str, Any]]] = {
             "target_folder": "vae",
             "filename": "flux2-vae.safetensors",
             "repo_id": "Comfy-Org/MOSS-Image",
-            "repo_filename": "split_files/vae/flux2-vae.safetensors",
+            "repo_filename": "vae/flux2-vae.safetensors",
             "size_label": "~0.3 GB",
         },
     ],
@@ -176,16 +176,16 @@ SHARED_ARCH_DEPS: dict[str, list[dict[str, Any]]] = {
         {
             "source": "hf_public",
             "target_folder": "text_encoders",
-            "filename": "qwen_3_4b.safetensors",
-            "repo_id": "Comfy-Org/z_image_turbo",
-            "repo_filename": "split_files/text_encoders/qwen_3_4b.safetensors",
-            "size_label": "~7.5 GB",
+            "filename": "qwen_3_4b_fp8_mixed.safetensors",
+            "repo_id": "Comfy-Org/Z-Image-Turbo",
+            "repo_filename": "split_files/text_encoders/qwen_3_4b_fp8_mixed.safetensors",
+            "size_label": "~4.0 GB",
         },
         {
             "source": "hf_public",
             "target_folder": "vae",
             "filename": "ae.safetensors",
-            "repo_id": "Comfy-Org/z_image_turbo",
+            "repo_id": "Comfy-Org/Z-Image-Turbo",
             "repo_filename": "split_files/vae/ae.safetensors",
             "size_label": "~0.3 GB",
         },
@@ -195,7 +195,7 @@ SHARED_ARCH_DEPS: dict[str, list[dict[str, Any]]] = {
             "source": "hf_public",
             "target_folder": "text_encoders",
             "filename": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
-            "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+            "repo_id": "Comfy-Org/Qwen-Image",
             "repo_filename": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
             "size_label": "~8.8 GB",
         },
@@ -203,7 +203,7 @@ SHARED_ARCH_DEPS: dict[str, list[dict[str, Any]]] = {
             "source": "hf_public",
             "target_folder": "vae",
             "filename": "qwen_image_vae.safetensors",
-            "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+            "repo_id": "Comfy-Org/Qwen-Image",
             "repo_filename": "split_files/vae/qwen_image_vae.safetensors",
             "size_label": "~0.25 GB",
         },
@@ -213,7 +213,7 @@ SHARED_ARCH_DEPS: dict[str, list[dict[str, Any]]] = {
             "source": "hf_public",
             "target_folder": "text_encoders",
             "filename": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
-            "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+            "repo_id": "Comfy-Org/Qwen-Image",
             "repo_filename": "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
             "size_label": "~8.8 GB",
         },
@@ -221,26 +221,36 @@ SHARED_ARCH_DEPS: dict[str, list[dict[str, Any]]] = {
             "source": "hf_public",
             "target_folder": "vae",
             "filename": "qwen_image_vae.safetensors",
-            "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+            "repo_id": "Comfy-Org/Qwen-Image",
             "repo_filename": "split_files/vae/qwen_image_vae.safetensors",
             "size_label": "~0.25 GB",
         },
     ],
-    "flux.2 klein 9b": [
+    "flux.2 klein 4b": [
         {
             "source": "hf_public",
             "target_folder": "text_encoders",
-            "filename": "qwen_3_8b_fp8mixed.safetensors",
-            "repo_id": "Comfy-Org/flux2-klein",
-            "repo_filename": "split_files/text_encoders/qwen_3_8b_fp8mixed.safetensors",
-            "size_label": "~8.2 GB",
+            "filename": "qwen_3_4b.safetensors",
+            "repo_id": "Comfy-Org/Flux-2-Klein-4B",
+            "repo_filename": "split_files/text_encoders/qwen_3_4b.safetensors",
+            "size_label": "~7.5 GB",
         },
         {
             "source": "hf_public",
             "target_folder": "vae",
             "filename": "flux2-vae.safetensors",
-            "repo_id": "Comfy-Org/MOSS-Image",
+            "repo_id": "Comfy-Org/Flux-2-Klein-4B",
             "repo_filename": "split_files/vae/flux2-vae.safetensors",
+            "size_label": "~0.3 GB",
+        },
+    ],
+    "flux.2 klein 9b": [
+        {
+            "source": "hf_public",
+            "target_folder": "vae",
+            "filename": "flux2-vae.safetensors",
+            "repo_id": "Comfy-Org/MOSS-Image",
+            "repo_filename": "vae/flux2-vae.safetensors",
             "size_label": "~0.3 GB",
         },
     ],
@@ -329,23 +339,78 @@ def init_db(db_path: Path) -> None:
         )
         now = utc_now_iso()
         for preset in BUILTIN_PRESETS:
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO presets
-                (id, name, base_model, description, recommended_gpu, estimated_vram_gb, files_json, is_builtin, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-                """,
-                (
-                    preset["id"],
-                    preset["name"],
-                    preset["base_model"],
-                    preset["description"],
-                    preset["recommended_gpu"],
-                    preset["estimated_vram_gb"],
-                    json.dumps(preset["files"]),
-                    now,
-                ),
-            )
+            existing_row = conn.execute(
+                "SELECT files_json, is_builtin FROM presets WHERE id = ?",
+                (preset["id"],),
+            ).fetchone()
+            if existing_row is None:
+                conn.execute(
+                    """
+                    INSERT INTO presets
+                    (id, name, base_model, description, recommended_gpu, estimated_vram_gb, files_json, is_builtin, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (
+                        preset["id"],
+                        preset["name"],
+                        preset["base_model"],
+                        preset["description"],
+                        preset["recommended_gpu"],
+                        preset["estimated_vram_gb"],
+                        json.dumps(preset["files"]),
+                        now,
+                    ),
+                )
+            elif existing_row["is_builtin"]:
+                old_files = json.loads(existing_row["files_json"])
+                old_mirrors = {f.get("filename"): f.get("mirrored_hf_path") for f in old_files if f.get("mirrored_hf_path")}
+                refreshed_files = []
+                for f in preset["files"]:
+                    fc = dict(f)
+                    if fc["filename"] in old_mirrors:
+                        fc["mirrored_hf_path"] = old_mirrors[fc["filename"]]
+                    refreshed_files.append(fc)
+                conn.execute(
+                    """
+                    UPDATE presets
+                    SET name = ?, base_model = ?, description = ?, estimated_vram_gb = ?, files_json = ?
+                    WHERE id = ? AND is_builtin = 1
+                    """,
+                    (
+                        preset["name"],
+                        preset["base_model"],
+                        preset["description"],
+                        preset["estimated_vram_gb"],
+                        json.dumps(refreshed_files),
+                        preset["id"],
+                    ),
+                )
+
+        # Migrate custom presets that still carry invalid Comfy-Org/MOSS-Image split_files/ prefixes
+        custom_rows = conn.execute("SELECT id, files_json FROM presets WHERE is_builtin = 0").fetchall()
+        for crow in custom_rows:
+            cfiles = json.loads(crow["files_json"])
+            changed = False
+            for f in cfiles:
+                repo = f.get("repo_id")
+                rf = str(f.get("repo_filename") or "")
+                if repo == "Comfy-Org/MOSS-Image" and rf.startswith("split_files/"):
+                    f["repo_filename"] = rf[len("split_files/") :]
+                    changed = True
+                elif repo == "Comfy-Org/z_image_turbo":
+                    f["repo_id"] = "Comfy-Org/Z-Image-Turbo"
+                    changed = True
+                elif repo == "Comfy-Org/Qwen-Image_ComfyUI":
+                    f["repo_id"] = "Comfy-Org/Qwen-Image"
+                    changed = True
+                elif repo == "Comfy-Org/Qwen-Image-Edit_ComfyUI":
+                    f["repo_id"] = "Comfy-Org/Qwen-Image-Edit"
+                    changed = True
+            if changed:
+                conn.execute(
+                    "UPDATE presets SET files_json = ? WHERE id = ?",
+                    (json.dumps(cfiles), crow["id"]),
+                )
         conn.commit()
 
 

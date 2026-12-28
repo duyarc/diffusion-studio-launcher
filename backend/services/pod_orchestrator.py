@@ -7,6 +7,7 @@ import json
 import secrets
 import threading
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -51,6 +52,104 @@ class NoGpuAvailableError(RuntimeError):
         self.message = message
         self.tried = tried
         self.available_gpus = available_gpus
+
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+_POD_AGENT_FILE = _PROJECT_ROOT / "pod" / "agent.py"
+_REFRESH_NODE_FILE = _PROJECT_ROOT / "pod" / "comfy_refresh_node" / "__init__.py"
+
+_FAST_BOOT_SCRIPT = r"""set -euo pipefail
+export HF_XET_HIGH_PERFORMANCE=1
+export HF_HOME=/tmp/hf_cache
+
+COMFY_DIR=""
+for d in /comfyui /opt/ComfyUI /workspace/ComfyUI /ComfyUI /root/ComfyUI; do
+  if [ -f "$d/main.py" ]; then COMFY_DIR="$d"; break; fi
+done
+if [ -z "$COMFY_DIR" ]; then
+  COMFY_DIR="$(find / -maxdepth 3 -iname "main.py" \( -ipath "*comfyui*" \) 2>/dev/null | head -n 1 | xargs -r dirname || true)"
+fi
+if [ -z "$COMFY_DIR" ]; then
+  echo "[fast-boot] Cloning ComfyUI into /opt/ComfyUI..."
+  git clone --depth 1 https://github.com/comfyanonymous/ComfyUI.git /opt/ComfyUI
+  COMFY_DIR="/opt/ComfyUI"
+fi
+export COMFY_MODELS_DIR="$COMFY_DIR/models"
+echo "[fast-boot] COMFY_DIR=$COMFY_DIR"
+
+PY=""
+for cand in "$COMFY_DIR/.venv/bin/python" /opt/venv/bin/python /opt/conda/bin/python /usr/local/bin/python3 python3 python; do
+  if command -v "$cand" >/dev/null 2>&1 || [ -x "$cand" ]; then
+    if "$cand" -c "import torch" >/dev/null 2>&1; then PY="$cand"; break; fi
+  fi
+done
+if [ -z "$PY" ]; then PY="$(command -v python3 || command -v python)"; fi
+echo "[fast-boot] PY=$PY"
+
+mkdir -p /tmp/studio-agent "$HF_HOME" "$COMFY_DIR/custom_nodes/diffusion_studio_refresh" \
+  "$COMFY_MODELS_DIR/diffusion_models" "$COMFY_MODELS_DIR/checkpoints" "$COMFY_MODELS_DIR/loras" \
+  "$COMFY_MODELS_DIR/text_encoders" "$COMFY_MODELS_DIR/vae" "$COMFY_MODELS_DIR/inpaint" \
+  "$COMFY_MODELS_DIR/controlnet" "$COMFY_MODELS_DIR/ipadapter" "$COMFY_MODELS_DIR/clip_vision"
+
+COMFY_REFRESH_DEST="$COMFY_DIR/custom_nodes/diffusion_studio_refresh/__init__.py" "$PY" -c 'import base64, os, pathlib; pathlib.Path("/tmp/studio-agent/agent.py").write_bytes(base64.b64decode(os.environ["POD_AGENT_B64"])); pathlib.Path(os.environ["COMFY_REFRESH_DEST"]).write_bytes(base64.b64decode(os.environ["REFRESH_NODE_B64"]))'
+
+if ! "$PY" -c "import fastapi, uvicorn, httpx, huggingface_hub, hf_xet" >/dev/null 2>&1; then
+  echo "[fast-boot] Installing lightweight agent deps..."
+  "$PY" -m pip install -q --no-cache-dir fastapi uvicorn httpx "huggingface_hub>=0.29" hf-xet
+fi
+
+if ! command -v aria2c >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+  (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq aria2 >/dev/null 2>&1) || true
+fi
+
+# Clone lightweight pure-Python Krita AI Diffusion nodes if missing
+for pair in "comfyui-inpaint-nodes:https://github.com/Acly/comfyui-inpaint-nodes.git" "comfyui-tooling-nodes:https://github.com/Acly/comfyui-tooling-nodes.git"; do
+  name="${pair%%:*}"
+  url="${pair#*:}"
+  if [ ! -d "$COMFY_DIR/custom_nodes/$name" ]; then
+    git clone --depth 1 "$url" "$COMFY_DIR/custom_nodes/$name" >/dev/null 2>&1 || true
+  fi
+done
+
+echo "[fast-boot] Starting Pod Agent on :8189..."
+"$PY" -m uvicorn agent:app --app-dir /tmp/studio-agent --host 0.0.0.0 --port 8189 &
+AGENT_PID=$!
+
+echo "[fast-boot] Starting ComfyUI on :8188..."
+"$PY" "$COMFY_DIR/main.py" --listen 0.0.0.0 --port 8188 --enable-cors-header "*" &
+COMFY_PID=$!
+
+if [ -n "${BOOTSTRAP_MANIFEST_B64:-}" ]; then
+  (
+    for _ in $(seq 1 60); do
+      if curl -sf http://127.0.0.1:8189/ping >/dev/null 2>&1; then break; fi
+      sleep 0.5
+    done
+    MANIFEST_JSON=$(printf '%s' "$BOOTSTRAP_MANIFEST_B64" | base64 -d)
+    AUTH_ARGS=()
+    if [ -n "${POD_AGENT_TOKEN:-}" ]; then AUTH_ARGS=(-H "Authorization: Bearer ${POD_AGENT_TOKEN}"); fi
+    curl -sf -X POST "http://127.0.0.1:8189/sync" -H "Content-Type: application/json" "${AUTH_ARGS[@]}" -d "$MANIFEST_JSON" || echo "[bootstrap] /sync failed"
+  ) &
+fi
+
+trap 'kill "$AGENT_PID" "$COMFY_PID" 2>/dev/null || true' TERM INT
+wait -n "$AGENT_PID" "$COMFY_PID"
+"""
+
+
+def _is_official_runpod_comfy_image(image: str) -> bool:
+    low = (image or "").strip().lower()
+    return low.startswith("runpod/comfyui") or low.startswith("docker.io/runpod/comfyui")
+
+
+def _build_fast_boot_injection() -> tuple[dict[str, str], list[str], list[str]]:
+    agent_b64 = base64.b64encode(_POD_AGENT_FILE.read_bytes()).decode("ascii")
+    refresh_b64 = base64.b64encode(_REFRESH_NODE_FILE.read_bytes()).decode("ascii")
+    env_extra = {
+        "POD_AGENT_B64": agent_b64,
+        "REFRESH_NODE_B64": refresh_b64,
+    }
+    return env_extra, ["/bin/bash", "-c"], [_FAST_BOOT_SCRIPT]
 
 
 def _parse_iso(ts: str | None) -> datetime | None:
@@ -202,6 +301,12 @@ def launch_pod_session(
         env["HF_PRIVATE_REPO"] = settings.hf_private_repo
 
     client = runpod_client or RunPodClient(settings.runpod_api_key, settings.runpod_api_base)
+    entrypoint: list[str] | None = None
+    cmd: list[str] | None = None
+    if _is_official_runpod_comfy_image(image):
+        fb_env, entrypoint, cmd = _build_fast_boot_injection()
+        env.update(fb_env)
+
     tried: list[dict[str, Any]] = []
     created: dict[str, Any] | None = None
     chosen_gpu = primary_gpu
@@ -219,6 +324,8 @@ def launch_pod_session(
             disk_gb=disk_gb,
             stop_at=stop_at,
             env=env,
+            entrypoint=entrypoint,
+            cmd=cmd,
         )
     except RunPodError as primary_exc:
         if not is_gpu_unavailable_error(primary_exc):
@@ -257,6 +364,8 @@ def launch_pod_session(
                         disk_gb=disk_gb,
                         stop_at=stop_at,
                         env=env,
+                        entrypoint=entrypoint,
+                        cmd=cmd,
                     )
                     chosen_gpu = cand["gpu_id"]
                     chosen_cloud = cand["cloud"]
