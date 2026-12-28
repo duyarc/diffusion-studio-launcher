@@ -543,6 +543,24 @@ def init_db(db_path: Path) -> None:
                 updated_at TEXT NOT NULL,
                 finished_at TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS studio_images (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                filename TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'create',
+                preset_id TEXT NOT NULL,
+                preset_name TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                negative_prompt TEXT NOT NULL DEFAULT '',
+                loras_json TEXT NOT NULL DEFAULT '[]',
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                steps INTEGER NOT NULL,
+                cfg REAL NOT NULL,
+                seed INTEGER NOT NULL,
+                source_image_id INTEGER,
+                created_at TEXT NOT NULL
+            );
             """
         )
         conn.execute(
@@ -1319,5 +1337,99 @@ def update_train_job(db_path: Path, job_id: str, **updates: Any) -> dict[str, An
 def delete_train_job(db_path: Path, job_id: str) -> bool:
     with _connect(db_path) as conn:
         cur = conn.execute("DELETE FROM train_jobs WHERE id = ?", (job_id,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def _row_to_studio_image(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "filename": row["filename"],
+        "mode": row["mode"] or "create",
+        "preset_id": row["preset_id"],
+        "preset_name": row["preset_name"],
+        "prompt": row["prompt"],
+        "negative_prompt": row["negative_prompt"] or "",
+        "loras": json.loads(row["loras_json"] or "[]"),
+        "width": int(row["width"]),
+        "height": int(row["height"]),
+        "steps": int(row["steps"]),
+        "cfg": float(row["cfg"]),
+        "seed": int(row["seed"]),
+        "source_image_id": int(row["source_image_id"]) if row["source_image_id"] is not None else None,
+        "created_at": row["created_at"],
+    }
+
+
+def list_studio_images(
+    db_path: Path,
+    *,
+    q: str = "",
+    lora: str = "",
+    mode: str = "",
+    limit: int = 120,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if q.strip():
+        clauses.append("LOWER(prompt) LIKE ?")
+        params.append(f"%{q.strip().lower()}%")
+    if lora.strip():
+        clauses.append("LOWER(loras_json) LIKE ?")
+        params.append(f"%{lora.strip().lower()}%")
+    if mode.strip() in ("create", "edit"):
+        clauses.append("mode = ?")
+        params.append(mode.strip())
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(int(limit))
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM studio_images {where} ORDER BY id DESC LIMIT ?",
+            params,
+        ).fetchall()
+        return [_row_to_studio_image(r) for r in rows]
+
+
+def get_studio_image(db_path: Path, image_id: int) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM studio_images WHERE id = ?", (image_id,)).fetchone()
+        return _row_to_studio_image(row) if row else None
+
+
+def create_studio_image(db_path: Path, data: dict[str, Any]) -> dict[str, Any]:
+    now = utc_now_iso()
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO studio_images
+            (filename, mode, preset_id, preset_name, prompt, negative_prompt,
+             loras_json, width, height, steps, cfg, seed, source_image_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                data["filename"],
+                data.get("mode", "create"),
+                data["preset_id"],
+                data["preset_name"],
+                data["prompt"],
+                data.get("negative_prompt", ""),
+                json.dumps(data.get("loras") or []),
+                int(data.get("width", 896)),
+                int(data.get("height", 1152)),
+                int(data.get("steps", 25)),
+                float(data.get("cfg", 2.5)),
+                int(data.get("seed", 0)),
+                data.get("source_image_id"),
+                now,
+            ),
+        )
+        conn.commit()
+        new_id = int(cur.lastrowid)
+    return get_studio_image(db_path, new_id)  # type: ignore[return-value]
+
+
+def delete_studio_image(db_path: Path, image_id: int) -> bool:
+    with _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM studio_images WHERE id = ?", (image_id,))
         conn.commit()
         return cur.rowcount > 0

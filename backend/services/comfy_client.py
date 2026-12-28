@@ -73,6 +73,44 @@ class ComfyClient:
             "vae_name": vae_name,
         }
 
+    def detect_moss_models(self) -> dict[str, Any]:
+        with httpx.Client(timeout=self._timeout, transport=self._transport) as http:
+            r_unet = http.get(f"{self.base_url}/object_info/UNETLoader")
+            r_clip = http.get(f"{self.base_url}/object_info/CLIPLoader")
+            r_vae = http.get(f"{self.base_url}/object_info/VAELoader")
+            r_lora = http.get(f"{self.base_url}/object_info/LoraLoaderModelOnly")
+
+        r_unet.raise_for_status()
+        r_clip.raise_for_status()
+        r_vae.raise_for_status()
+
+        unets = _extract_combo_options(r_unet.json(), "UNETLoader", "unet_name")
+        clips = _extract_combo_options(r_clip.json(), "CLIPLoader", "clip_name")
+        vaes = [v for v in _extract_combo_options(r_vae.json(), "VAELoader", "vae_name") if v != "pixel_space"]
+        available_loras = (
+            _extract_combo_options(r_lora.json(), "LoraLoaderModelOnly", "lora_name")
+            if r_lora.status_code == 200
+            else []
+        )
+
+        unet_name = _pick_first(unets, ("snofs", "moss"))
+        clip_name = _pick_first(clips, ("qwen3.5", "qwen_3.5", "qwen"))
+        vae_name = _pick_first(vaes, ("flux2", "ae.safetensors"))
+
+        if not unet_name:
+            raise RuntimeError("Không tìm thấy model MOSS/SNOFS trên ComfyUI Pod.")
+        if not clip_name:
+            raise RuntimeError("Không tìm thấy text encoder Qwen3.5 trên ComfyUI Pod.")
+        if not vae_name:
+            raise RuntimeError("Không tìm thấy VAE (flux2-vae) trên ComfyUI Pod.")
+
+        return {
+            "unet_name": unet_name,
+            "clip_name": clip_name,
+            "vae_name": vae_name,
+            "available_loras": available_loras,
+        }
+
     def upload_image(
         self,
         filename: str,
@@ -249,4 +287,142 @@ def build_flux2_multiref_workflow(
         "class_type": "SaveImage",
         "inputs": {"images": ["56", 0], "filename_prefix": "studio_ds"},
     }
+    return wf
+
+
+def build_moss_t2i_workflow(
+    *,
+    unet_name: str,
+    clip_name: str,
+    vae_name: str,
+    prompt: str,
+    negative_prompt: str = "",
+    loras: list[dict[str, Any]] | None = None,
+    width: int = 896,
+    height: int = 1152,
+    steps: int = 25,
+    cfg: float = 2.5,
+    seed: int | None = None,
+) -> dict[str, Any]:
+    """Build ComfyUI API graph for MOSS-Image T2I (matching Comfy-Org template)."""
+    use_seed = int(seed) if seed is not None else random.randint(1, 2**31 - 1)
+    wf: dict[str, Any] = {
+        "1": {
+            "class_type": "UNETLoader",
+            "inputs": {"unet_name": unet_name, "weight_dtype": "default"},
+        },
+        "2": {
+            "class_type": "CLIPLoader",
+            "inputs": {"clip_name": clip_name, "type": "moss_image", "device": "default"},
+        },
+        "3": {
+            "class_type": "VAELoader",
+            "inputs": {"vae_name": vae_name},
+        },
+    }
+
+    model_ref: list[Any] = ["1", 0]
+    next_id = 10
+    for item in loras or []:
+        fname = str(item.get("filename") or "").strip()
+        strength = float(item.get("strength", 0.9))
+        if not fname or strength == 0.0:
+            continue
+        lid = str(next_id)
+        next_id += 1
+        wf[lid] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {
+                "model": model_ref,
+                "lora_name": fname,
+                "strength_model": strength,
+            },
+        }
+        model_ref = [lid, 0]
+
+    wf["4"] = {
+        "class_type": "CLIPTextEncode",
+        "inputs": {"clip": ["2", 0], "text": prompt},
+    }
+    wf["5"] = {
+        "class_type": "CLIPTextEncode",
+        "inputs": {"clip": ["2", 0], "text": negative_prompt},
+    }
+    wf["6"] = {
+        "class_type": "EmptyFlux2LatentImage",
+        "inputs": {"width": int(width), "height": int(height), "batch_size": 1},
+    }
+    wf["7"] = {
+        "class_type": "KSampler",
+        "inputs": {
+            "model": model_ref,
+            "positive": ["4", 0],
+            "negative": ["5", 0],
+            "latent_image": ["6", 0],
+            "seed": use_seed,
+            "steps": int(steps),
+            "cfg": float(cfg),
+            "sampler_name": "er_sde",
+            "scheduler": "simple",
+            "denoise": 1.0,
+        },
+    }
+    wf["8"] = {
+        "class_type": "VAEDecode",
+        "inputs": {"samples": ["7", 0], "vae": ["3", 0]},
+    }
+    wf["9"] = {
+        "class_type": "SaveImage",
+        "inputs": {"images": ["8", 0], "filename_prefix": "studio_gen"},
+    }
+    return wf
+
+
+def build_flux2_edit_workflow(
+    *,
+    unet_name: str,
+    clip_name: str,
+    vae_name: str,
+    source_filename: str,
+    prompt: str,
+    mask_filename: str | None = None,
+    negative_prompt: str = "",
+    width: int = 896,
+    height: int = 1152,
+    steps: int = 8,
+    cfg: float = 1.0,
+    seed: int | None = None,
+) -> dict[str, Any]:
+    """Build FLUX.2 Klein 9B image-edit workflow with optional feathered alpha mask composite."""
+    wf = build_flux2_multiref_workflow(
+        unet_name=unet_name,
+        clip_name=clip_name,
+        vae_name=vae_name,
+        ref_filenames=[source_filename],
+        prompt=prompt,
+        negative_prompt=negative_prompt,
+        width=width,
+        height=height,
+        steps=steps,
+        cfg=cfg,
+        seed=seed,
+    )
+    wf["57"]["inputs"]["filename_prefix"] = "studio_edit"
+    if mask_filename:
+        wf["60"] = {
+            "class_type": "LoadImageMask",
+            "inputs": {"image": mask_filename, "channel": "alpha"},
+        }
+        wf["61"] = {
+            "class_type": "ImageCompositeMasked",
+            "inputs": {
+                "destination": ["10", 0],
+                "source": ["56", 0],
+                "mask": ["60", 0],
+                "x": 0,
+                "y": 0,
+                "resize_source": True,
+            },
+        }
+        wf["57"]["inputs"]["images"] = ["61", 0]
     return wf

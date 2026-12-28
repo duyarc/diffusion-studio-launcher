@@ -1367,6 +1367,198 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+    /* Tab 3: Studio (Tạo & Sửa) */
+    .st-mode-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 3px;
+      margin-bottom: 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-sub);
+    }
+    .st-mode-btn {
+      padding: 6px 8px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+    .st-mode-btn:hover { color: var(--text); background: transparent; }
+    .st-mode-btn.active {
+      background: var(--surface-2);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .st-lora-row {
+      padding: 7px 9px;
+      margin-top: 6px;
+      border-radius: 7px;
+      border: 1px solid var(--border-soft);
+      background: var(--surface-sub);
+    }
+    .st-lora-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      margin-bottom: 4px;
+    }
+    .st-lora-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 500;
+    }
+    .st-lora-ctrl {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .st-lora-ctrl input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent);
+      margin: 0;
+    }
+    .st-lora-val {
+      width: 34px;
+      text-align: right;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .st-triggers {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 5px;
+    }
+    .st-trigger-pill {
+      padding: 2px 7px;
+      font-size: 11px;
+      font-weight: 500;
+      font-family: var(--mono);
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-sub);
+      color: var(--muted);
+    }
+    .st-trigger-pill:hover { color: var(--text); border-color: var(--accent); }
+    .st-edit-preview {
+      position: relative;
+      display: none;
+      margin-top: 6px;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--surface-sub);
+    }
+    .st-edit-preview img {
+      width: 100%;
+      max-height: 180px;
+      object-fit: contain;
+      display: block;
+    }
+    .st-edit-badge {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: rgba(12, 15, 21, 0.84);
+      color: #9ec0ff;
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+    .st-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 10px;
+      padding: 14px;
+      flex: 1;
+      align-content: start;
+    }
+    .st-card {
+      position: relative;
+      aspect-ratio: 3 / 4;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: var(--surface-sub);
+      cursor: pointer;
+    }
+    .st-card img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .st-card-acts {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      display: flex;
+      gap: 4px;
+      opacity: 0;
+      transition: opacity 0.12s;
+    }
+    .st-card:hover .st-card-acts,
+    .st-card:focus-within .st-card-acts { opacity: 1; }
+    @media (hover: none) and (any-hover: none) {
+      .st-card-acts { opacity: 1; }
+    }
+    .st-card-acts a.ds-act-btn { text-decoration: none; }
+    .st-card-mode {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(12, 15, 21, 0.82);
+      color: #dce3f0;
+      font-size: 10px;
+      font-weight: 600;
+    }
+    .st-card-foot {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      padding: 20px 8px 6px;
+      background: linear-gradient(transparent, rgba(7, 10, 15, 0.9));
+      color: #e6ebf5;
+      font-size: 11px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .brush-canvas-wrap {
+      position: relative;
+      display: inline-block;
+      max-width: 100%;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #000;
+      touch-action: none;
+    }
+    .brush-canvas-wrap canvas {
+      display: block;
+      max-width: 100%;
+      max-height: 62vh;
+    }
+    #brush-mask-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+      opacity: 0.55;
+    }
     @media (max-width: 820px) {
       .tr-step-row { grid-template-columns: 1fr; align-items: start; }
       .topbar { padding: 0 12px; gap: 8px; }
@@ -1627,12 +1819,129 @@
       </div>
     </section>
 
-    <!-- TAB 3: Studio (Stage 4 shell) -->
+    <!-- TAB 3: Studio (Tạo & Sửa) -->
     <section id="view-studio" class="view">
-      <div class="stage-shell">
-        <h2>3. Tạo &amp; Sửa</h2>
-        <p>Tạo ảnh từ Prompt + thanh trượt LoRA (MOSS-Image) và sửa ảnh trực tiếp (FLUX.2 Klein 9B) ngay trên web sẽ hoàn thiện ở Chặng 4.</p>
-        <button class="btn-primary" onclick="launchTemplate('tpl-studio-moss')">Bật Studio · MOSS-Image</button>
+      <div class="ds-layout">
+        <!-- Left Sidebar -->
+        <div class="ds-sidebar">
+          <div class="st-mode-tabs" role="tablist">
+            <button id="st-mode-create" class="st-mode-btn active" type="button" onclick="setStudioMode('create')">Tạo mới</button>
+            <button id="st-mode-edit" class="st-mode-btn" type="button" onclick="setStudioMode('edit')">Sửa ảnh</button>
+          </div>
+
+          <div id="st-create-fields">
+            <div class="field">
+              <label for="st-preset">Model</label>
+              <select id="st-preset"></select>
+            </div>
+            <div class="field">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+                <label style="margin:0;">LoRA</label>
+                <button class="btn-ghost btn-sm" type="button" style="padding:2px 7px;" onclick="toggleStudioLoraPicker()">+ Thêm</button>
+              </div>
+              <select id="st-lora-picker" style="display:none;margin-bottom:6px;" onchange="addStudioLora(this.value);this.value='';this.style.display='none';"></select>
+              <div id="st-lora-list"></div>
+            </div>
+          </div>
+
+          <div id="st-edit-fields" style="display:none;">
+            <div class="field">
+              <label>Ảnh cần sửa</label>
+              <div id="st-edit-drop" class="dropzone" style="margin:4px 0;padding:12px;" onclick="$('st-edit-file').click()">
+                + Chọn hoặc kéo thả ảnh
+                <input id="st-edit-file" type="file" accept="image/*" hidden onchange="if(this.files?.[0]){loadStudioEditFile(this.files[0]);this.value='';}" />
+              </div>
+              <div id="st-edit-preview" class="st-edit-preview">
+                <img id="st-edit-preview-img" alt="Ảnh cần sửa" />
+                <span id="st-mask-badge" class="st-edit-badge" style="display:none;">Đã khoanh vùng</span>
+              </div>
+              <div id="st-edit-acts" class="row-flex" style="display:none;margin-top:6px;">
+                <button class="btn-sm" type="button" style="flex:1;" onclick="openBrushModal()">Cọ vùng <i class="tip" tabindex="0" data-tip="Tùy chọn: tô vùng cần sửa để giữ nguyên 100% phần còn lại của ảnh gốc.">i</i></button>
+                <button class="btn-ghost btn-sm" type="button" onclick="clearStudioEditSource()">Bỏ ảnh</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="st-edit-preset">Model</label>
+              <select id="st-edit-preset"></select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label id="st-prompt-label" for="st-prompt">Prompt</label>
+            <textarea id="st-prompt" rows="4" placeholder="Mô tả cảnh bạn muốn tạo..."></textarea>
+            <div id="st-triggers" class="st-triggers"></div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="st-ratio">Tỷ lệ</label>
+              <select id="st-ratio">
+                <option value="3:4" selected>3:4</option>
+                <option value="1:1">1:1</option>
+                <option value="4:3">4:3</option>
+                <option value="9:16">9:16</option>
+                <option value="16:9">16:9</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="st-count">Số lượng</label>
+              <select id="st-count">
+                <option value="1" selected>1 ảnh</option>
+                <option value="2">2 ảnh</option>
+                <option value="4">4 ảnh</option>
+              </select>
+            </div>
+          </div>
+
+          <details class="adv">
+            <summary>Nâng cao</summary>
+            <div class="field">
+              <label for="st-neg">Negative prompt</label>
+              <input id="st-neg" type="text" placeholder="worst quality, blurry, watermark" />
+            </div>
+            <div class="grid-3">
+              <div class="field">
+                <label for="st-steps">Steps</label>
+                <input id="st-steps" type="number" min="1" max="80" placeholder="25" />
+              </div>
+              <div class="field">
+                <label for="st-cfg">CFG</label>
+                <input id="st-cfg" type="number" step="0.5" min="0.5" max="15" placeholder="2.5" />
+              </div>
+              <div class="field">
+                <label for="st-seed">Seed</label>
+                <input id="st-seed" class="mono" type="number" placeholder="Ngẫu nhiên" />
+              </div>
+            </div>
+          </details>
+
+          <button id="btn-st-gen" class="btn-primary btn-block" onclick="startOrCancelStudioGen()">Tạo ảnh</button>
+        </div>
+
+        <!-- Right Main Gallery -->
+        <div class="panel ds-main">
+          <div class="panel-head" style="flex-wrap:wrap;">
+            <div class="row-flex" style="flex:1;min-width:180px;">
+              <input id="st-search" type="text" placeholder="Tìm prompt..." style="max-width:260px;padding:5px 9px;font-size:12.5px;" oninput="debouncedLoadStudioImages()" />
+              <select id="st-filter-lora" style="width:auto;max-width:190px;padding:5px 8px;font-size:12px;" onchange="loadStudioImages()">
+                <option value="">Tất cả LoRA</option>
+              </select>
+            </div>
+            <span id="st-count-label" class="dim mono" style="font-size:12px;">0 ảnh</span>
+          </div>
+
+          <div id="st-prog-bar" class="ds-prog">
+            <div style="display:flex;justify-content:space-between;font-size:12px;">
+              <span id="st-prog-label">Đang chuẩn bị...</span>
+              <span id="st-prog-count" class="mono muted">0/0</span>
+            </div>
+            <div class="ds-prog-track"><div id="st-prog-fill" class="ds-prog-fill"></div></div>
+          </div>
+
+          <div id="st-grid" class="st-grid">
+            <div class="empty" style="grid-column:1/-1;">Chưa có ảnh nào. Nhập prompt ở cột trái và bấm Tạo ảnh.</div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -1892,6 +2201,31 @@
     </div>
   </div>
 
+  <!-- Region Brush Mask Modal -->
+  <div id="brush-modal-overlay" class="overlay" onclick="if(event.target===this)closeBrushModal()">
+    <div class="modal" style="max-width:700px;" role="dialog" aria-modal="true" aria-label="Cọ chọn vùng sửa">
+      <div class="modal-head">
+        <h3>Cọ vùng cần sửa</h3>
+        <button class="btn-ghost btn-icon" aria-label="Đóng" onclick="closeBrushModal()">×</button>
+      </div>
+      <div class="modal-body" style="text-align:center;">
+        <div class="row-flex" style="justify-content:center;margin-bottom:10px;">
+          <span class="muted" style="font-size:12px;">Cỡ cọ</span>
+          <input id="brush-size" type="range" min="12" max="96" value="40" style="width:160px;accent-color:var(--accent);" />
+          <button class="btn-sm" type="button" onclick="clearBrushStrokes()">Xóa nét</button>
+        </div>
+        <div class="brush-canvas-wrap">
+          <canvas id="brush-bg-canvas"></canvas>
+          <canvas id="brush-mask-canvas"></canvas>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-ghost" type="button" onclick="clearStudioMaskAndClose()">Bỏ vùng chọn</button>
+        <button class="btn-primary" type="button" onclick="applyBrushMask()">Áp dụng vùng</button>
+      </div>
+    </div>
+  </div>
+
   <div id="lightbox" class="overlay" onclick="this.classList.remove('open')">
     <img id="lightbox-img" alt="Preview" style="max-width:92vw;max-height:90vh;border-radius:10px;border:1px solid var(--border);" />
   </div>
@@ -1932,6 +2266,14 @@
       currentTrainJob: null,
       pendingAutoTrain: null,
       trPollTimer: null,
+      studioMode: "create",
+      studioLoras: [],
+      studioImages: [],
+      studioJob: null,
+      studioPollTimer: null,
+      pendingAutoStudio: null,
+      studioEditSource: null,
+      studioMaskB64: null,
     };
 
     const $ = (id) => document.getElementById(id);
@@ -1992,6 +2334,10 @@
       if (name === "train") {
         renderTrainDatasetOptions();
         loadTrainJobs();
+      }
+      if (name === "studio") {
+        renderStudioControls();
+        loadStudioImages();
       }
     }
     function switchSubtab(name) {
@@ -2272,16 +2618,16 @@
             method: "POST",
             body: JSON.stringify({
               template_id: templateId,
-              preset_id: tpl.preset_id,
-              lora_ids: tpl.lora_ids || [],
-              gpu_id: override.gpu_id,
-              cloud: override.cloud,
+              preset_id: override.preset_id || tpl.preset_id,
+              lora_ids: override.lora_ids !== undefined ? override.lora_ids : (tpl.lora_ids || []),
+              gpu_id: override.gpu_id || tpl.gpu_id,
+              cloud: override.cloud || tpl.cloud,
               disk_gb: tpl.disk_gb,
               auto_stop_minutes: tpl.auto_stop_minutes,
               idle_terminate_minutes: tpl.idle_terminate_minutes,
               mirror_to_hf_private: tpl.mirror_to_hf_private,
               image_override: tpl.image_override || null,
-              auto_fallback: false,
+              auto_fallback: override.gpu_id ? false : !!tpl.auto_fallback,
               max_fallback_price_usd: tpl.max_fallback_price_usd,
               include_krita_common: !!tpl.include_krita,
               include_krita_nodes: !!tpl.include_krita,
@@ -2460,6 +2806,7 @@
       if (prevStage !== state.activePodStage) {
         if (state.currentDataset) renderDatasetView();
         if (state.pendingAutoTrain) renderTrainView();
+        if (state.pendingAutoStudio) renderStudioProgress();
       }
     }
     function renderStageStepper(stage) {
@@ -2566,6 +2913,17 @@
             state.pendingAutoTrain = null;
             renderTrainView();
             showToast(live.error || "Pod train đã dừng trước khi kịp bắt đầu.", true);
+          }
+        }
+        if (state.pendingAutoStudio) {
+          if (live.stage === "ready") {
+            const pend = state.pendingAutoStudio;
+            state.pendingAutoStudio = null;
+            _triggerStudioGenerate({ ...pend, pod_id: live.session.pod_id });
+          } else if (["terminated", "stopped"].includes(live.stage) || (live.error && String(live.error).includes("crash-loop"))) {
+            state.pendingAutoStudio = null;
+            renderStudioProgress();
+            showToast(live.error || "Pod Studio đã dừng trước khi kịp tạo ảnh.", true);
           }
         }
 
@@ -4029,6 +4387,465 @@
       } catch (e) { showToast(e.message, true); }
     }
 
+    // Tab 3: Studio (MOSS-Image T2I + FLUX.2 Klein 9B Edit)
+    let _stSearchTimer = null;
+    let _brushDrawing = false;
+    let _brushHasStrokes = false;
+
+    function setStudioMode(mode) {
+      state.studioMode = mode === "edit" ? "edit" : "create";
+      $("st-mode-create").classList.toggle("active", state.studioMode === "create");
+      $("st-mode-edit").classList.toggle("active", state.studioMode === "edit");
+      $("st-create-fields").style.display = state.studioMode === "create" ? "block" : "none";
+      $("st-edit-fields").style.display = state.studioMode === "edit" ? "block" : "none";
+      $("st-prompt-label").textContent = state.studioMode === "edit" ? "Lệnh sửa" : "Prompt";
+      $("st-prompt").placeholder = state.studioMode === "edit"
+        ? "vd: đổi áo sang áo sơ mi trắng, giữ nguyên gương mặt và ánh sáng"
+        : "Mô tả cảnh bạn muốn tạo...";
+      $("st-steps").placeholder = state.studioMode === "edit" ? "8" : "25";
+      $("st-cfg").placeholder = state.studioMode === "edit" ? "1.0" : "2.5";
+      renderStudioProgress();
+    }
+
+    function renderStudioControls() {
+      const mossSel = $("st-preset");
+      const editSel = $("st-edit-preset");
+      if (!mossSel || !editSel) return;
+
+      const prevCreate = mossSel.value;
+      const mossPresets = state.presets.filter((p) => String(p.base_model || "").toLowerCase().includes("moss"));
+      const createList = mossPresets.length ? mossPresets : state.presets;
+      mossSel.innerHTML = createList.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
+      if (prevCreate && createList.some((p) => p.id === prevCreate)) {
+        mossSel.value = prevCreate;
+      } else {
+        const snofs = createList.find((p) => String(p.name || "").toLowerCase().includes("snofs"));
+        if (snofs) mossSel.value = snofs.id;
+      }
+
+      const prevEdit = editSel.value;
+      const editPresets = state.presets.filter((p) => {
+        const bm = String(p.base_model || "").toLowerCase();
+        return bm.includes("klein") || bm.includes("edit");
+      });
+      const editList = editPresets.length ? editPresets : state.presets;
+      editSel.innerHTML = editList.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
+      if (prevEdit && editList.some((p) => p.id === prevEdit)) {
+        editSel.value = prevEdit;
+      } else {
+        const k9 = editList.find((p) => p.id === "flux2-klein-9b-fp8");
+        if (k9) editSel.value = k9.id;
+      }
+
+      const flt = $("st-filter-lora");
+      const prevF = flt.value;
+      flt.innerHTML = `<option value="">Tất cả LoRA</option>` + state.loras.map((l) =>
+        `<option value="${esc(l.filename)}">${esc(l.name)}</option>`
+      ).join("");
+      if (prevF) flt.value = prevF;
+
+      renderStudioLoras();
+      renderStudioProgress();
+    }
+
+    function toggleStudioLoraPicker() {
+      const picker = $("st-lora-picker");
+      if (picker.style.display === "block") {
+        picker.style.display = "none";
+        return;
+      }
+      const selected = new Set(state.studioLoras.map((l) => l.id));
+      const avail = state.loras.filter((l) => !selected.has(l.id));
+      if (!avail.length) {
+        return showToast("Không còn LoRA nào để thêm (hoặc chưa lưu LoRA).", true);
+      }
+      picker.innerHTML = `<option value="">Chọn LoRA...</option>` + avail.map((l) =>
+        `<option value="${l.id}">${esc(l.name)} (${esc(l.base_model)})</option>`
+      ).join("");
+      picker.style.display = "block";
+    }
+
+    function addStudioLora(idStr) {
+      const id = Number(idStr);
+      const found = state.loras.find((l) => l.id === id);
+      if (!found || state.studioLoras.some((l) => l.id === id)) return;
+      state.studioLoras.push({
+        id: found.id,
+        name: found.name,
+        filename: found.filename,
+        strength: 0.9,
+        trigger_words: found.trigger_words || [],
+      });
+      renderStudioLoras();
+    }
+
+    function removeStudioLora(id) {
+      state.studioLoras = state.studioLoras.filter((l) => l.id !== id);
+      renderStudioLoras();
+    }
+
+    function setStudioLoraStrength(id, val) {
+      const item = state.studioLoras.find((l) => l.id === id);
+      if (!item) return;
+      item.strength = Number(val);
+      const span = $(`st-lora-val-${id}`);
+      if (span) span.textContent = item.strength.toFixed(2);
+    }
+
+    function renderStudioLoras() {
+      const box = $("st-lora-list");
+      const trigBox = $("st-triggers");
+      if (!box) return;
+      if (!state.studioLoras.length) {
+        box.innerHTML = `<div class="dim" style="font-size:12px;">Chưa gắn LoRA nào.</div>`;
+        if (trigBox) trigBox.innerHTML = "";
+        return;
+      }
+      box.innerHTML = state.studioLoras.map((l) => `
+        <div class="st-lora-row">
+          <div class="st-lora-head">
+            <span class="st-lora-name" title="${esc(l.name)}">${esc(l.name)}</span>
+            <button class="btn-ghost btn-icon" style="width:20px;height:20px;font-size:13px;" type="button" onclick="removeStudioLora(${l.id})">×</button>
+          </div>
+          <div class="st-lora-ctrl">
+            <input type="range" min="0" max="1.5" step="0.05" value="${l.strength}" oninput="setStudioLoraStrength(${l.id}, this.value)" />
+            <span id="st-lora-val-${l.id}" class="st-lora-val">${Number(l.strength).toFixed(2)}</span>
+          </div>
+        </div>
+      `).join("");
+
+      const words = Array.from(new Set(state.studioLoras.flatMap((l) => l.trigger_words || []).filter(Boolean)));
+      trigBox.innerHTML = words.map((w) =>
+        `<button class="st-trigger-pill" type="button" title="Chèn từ khoá vào Prompt" onclick="insertTriggerWord('${esc(w)}')">+ ${esc(w)}</button>`
+      ).join("");
+    }
+
+    function insertTriggerWord(word) {
+      const ta = $("st-prompt");
+      const cur = ta.value.trim();
+      if (!cur) ta.value = word + ", ";
+      else if (!cur.toLowerCase().includes(word.toLowerCase())) ta.value = `${word}, ${cur}`;
+      ta.focus();
+    }
+
+    function loadStudioEditFile(file) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        state.studioEditSource = { id: null, url: String(reader.result), b64: String(reader.result) };
+        state.studioMaskB64 = null;
+        syncStudioEditPreview();
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function editFromGallery(id) {
+      const im = state.studioImages.find((x) => x.id === id);
+      if (!im) return;
+      state.studioEditSource = { id: im.id, url: im.url, b64: null };
+      state.studioMaskB64 = null;
+      setStudioMode("edit");
+      syncStudioEditPreview();
+    }
+
+    function clearStudioEditSource() {
+      state.studioEditSource = null;
+      state.studioMaskB64 = null;
+      syncStudioEditPreview();
+    }
+
+    function syncStudioEditPreview() {
+      const src = state.studioEditSource;
+      const prev = $("st-edit-preview");
+      const acts = $("st-edit-acts");
+      const drop = $("st-edit-drop");
+      if (!src) {
+        prev.style.display = "none";
+        acts.style.display = "none";
+        drop.style.display = "block";
+        return;
+      }
+      $("st-edit-preview-img").src = src.url;
+      $("st-mask-badge").style.display = state.studioMaskB64 ? "inline-block" : "none";
+      prev.style.display = "block";
+      acts.style.display = "flex";
+      drop.style.display = "none";
+    }
+
+    // Interactive Region Brush Modal
+    function openBrushModal() {
+      if (!state.studioEditSource?.url) return;
+      const overlay = $("brush-modal-overlay");
+      const bg = $("brush-bg-canvas");
+      const mk = $("brush-mask-canvas");
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        const maxSide = 768;
+        const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight, 1));
+        const w = Math.max(64, Math.round(img.naturalWidth * scale));
+        const h = Math.max(64, Math.round(img.naturalHeight * scale));
+        bg.width = w; bg.height = h;
+        mk.width = w; mk.height = h;
+        bg.getContext("2d").drawImage(img, 0, 0, w, h);
+        mk.getContext("2d").clearRect(0, 0, w, h);
+        _brushHasStrokes = false;
+        overlay.classList.add("open");
+      };
+      img.src = state.studioEditSource.url;
+    }
+    function closeBrushModal() {
+      $("brush-modal-overlay").classList.remove("open");
+    }
+    function clearBrushStrokes() {
+      const mk = $("brush-mask-canvas");
+      mk.getContext("2d").clearRect(0, 0, mk.width, mk.height);
+      _brushHasStrokes = false;
+    }
+    function clearStudioMaskAndClose() {
+      state.studioMaskB64 = null;
+      syncStudioEditPreview();
+      closeBrushModal();
+    }
+    function applyBrushMask() {
+      if (!_brushHasStrokes) {
+        state.studioMaskB64 = null;
+        syncStudioEditPreview();
+        closeBrushModal();
+        return;
+      }
+      const mk = $("brush-mask-canvas");
+      const out = document.createElement("canvas");
+      out.width = mk.width;
+      out.height = mk.height;
+      const ctx = out.getContext("2d");
+      ctx.filter = "blur(6px)";
+      ctx.drawImage(mk, 0, 0);
+      state.studioMaskB64 = out.toDataURL("image/png");
+      syncStudioEditPreview();
+      closeBrushModal();
+      showToast("Đã áp dụng vùng sửa.");
+    }
+    (function wireBrushCanvas() {
+      const mk = $("brush-mask-canvas");
+      if (!mk) return;
+      const pt = (ev) => {
+        const r = mk.getBoundingClientRect();
+        return {
+          x: (ev.clientX - r.left) * (mk.width / r.width),
+          y: (ev.clientY - r.top) * (mk.height / r.height),
+        };
+      };
+      const dot = (p) => {
+        const ctx = mk.getContext("2d");
+        const size = Number($("brush-size").value || 40);
+        ctx.fillStyle = "#4f8cff";
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, size / 2, 0, Math.PI * 2);
+        ctx.fill();
+        _brushHasStrokes = true;
+      };
+      mk.addEventListener("pointerdown", (e) => { _brushDrawing = true; mk.setPointerCapture(e.pointerId); dot(pt(e)); });
+      mk.addEventListener("pointermove", (e) => { if (_brushDrawing) dot(pt(e)); });
+      mk.addEventListener("pointerup", () => { _brushDrawing = false; });
+      mk.addEventListener("pointercancel", () => { _brushDrawing = false; });
+    })();
+
+    (function wireStudioDropzone() {
+      const dz = $("st-edit-drop");
+      if (!dz) return;
+      ["dragenter", "dragover"].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add("dragover"); }));
+      ["dragleave", "drop"].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove("dragover"); }));
+      dz.addEventListener("drop", (e) => { if (e.dataTransfer?.files?.[0]) loadStudioEditFile(e.dataTransfer.files[0]); });
+    })();
+
+    function debouncedLoadStudioImages() {
+      clearTimeout(_stSearchTimer);
+      _stSearchTimer = setTimeout(loadStudioImages, 220);
+    }
+
+    async function loadStudioImages() {
+      try {
+        const q = encodeURIComponent($("st-search")?.value.trim() || "");
+        const lora = encodeURIComponent($("st-filter-lora")?.value || "");
+        state.studioImages = await api(`/api/studio/images?q=${q}&lora=${lora}`);
+        renderStudioGallery();
+      } catch (e) {
+        console.warn("loadStudioImages:", e);
+      }
+    }
+
+    function renderStudioGallery() {
+      const grid = $("st-grid");
+      const cnt = $("st-count-label");
+      if (cnt) cnt.textContent = `${state.studioImages.length} ảnh`;
+      if (!state.studioImages.length) {
+        grid.innerHTML = `<div class="empty" style="grid-column:1/-1;">Chưa có ảnh nào. Nhập prompt ở cột trái và bấm Tạo ảnh.</div>`;
+        return;
+      }
+      grid.innerHTML = state.studioImages.map((im) => `
+        <div class="st-card" onclick="openLightbox('${esc(im.url)}')">
+          <img src="${esc(im.url)}" alt="${esc(im.prompt)}" loading="lazy" />
+          ${im.mode === "edit" ? `<span class="st-card-mode">Sửa</span>` : ""}
+          <div class="st-card-acts">
+            <button class="ds-act-btn" title="Sửa ảnh này" onclick="event.stopPropagation();editFromGallery(${im.id})">✎</button>
+            <a class="ds-act-btn" title="Tải về" href="${esc(im.url)}" download="${esc(im.filename)}" onclick="event.stopPropagation()">↓</a>
+            <button class="ds-act-btn del" title="Xóa" onclick="event.stopPropagation();deleteStudioImage(${im.id})">×</button>
+          </div>
+          <div class="st-card-foot" title="${esc(im.prompt)}">${esc(im.prompt)}</div>
+        </div>
+      `).join("");
+    }
+
+    async function deleteStudioImage(id) {
+      if (!confirm("Xóa ảnh này khỏi Gallery?")) return;
+      try {
+        await api(`/api/studio/images/${id}`, { method: "DELETE" });
+        await loadStudioImages();
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    function renderStudioProgress() {
+      const bar = $("st-prog-bar");
+      const btn = $("btn-st-gen");
+      const job = state.studioJob;
+      const running = job && ["running", "cancelling"].includes(job.status);
+      const waiting = !running && !!state.pendingAutoStudio;
+      if (running) {
+        const pct = job.total ? Math.round((job.completed / job.total) * 100) : 0;
+        bar.style.display = "block";
+        $("st-prog-label").textContent = job.current_label || "Đang xử lý...";
+        $("st-prog-count").textContent = `${job.completed}/${job.total}`;
+        $("st-prog-fill").style.width = `${Math.max(5, pct)}%`;
+        btn.textContent = "Dừng";
+        btn.className = "btn-danger-ghost btn-block";
+      } else if (waiting) {
+        const stagePct = { provisioning: 20, syncing_models: 55, starting_comfy: 85, ready: 98 };
+        const st = state.activePodStage || "provisioning";
+        bar.style.display = "block";
+        $("st-prog-label").textContent = st === "ready" ? "Đang gửi yêu cầu..." : "Đang chuẩn bị máy...";
+        $("st-prog-count").textContent = `${stagePct[st] || 15}%`;
+        $("st-prog-fill").style.width = `${stagePct[st] || 15}%`;
+        btn.textContent = "Dừng";
+        btn.className = "btn-danger-ghost btn-block";
+      } else {
+        bar.style.display = "none";
+        btn.className = "btn-primary btn-block";
+        btn.textContent = state.studioMode === "edit" ? "Sửa ảnh" : "Tạo ảnh";
+      }
+    }
+
+    function startStudioPolling() {
+      stopStudioPolling();
+      state.studioPollTimer = setInterval(pollStudioJob, 2000);
+    }
+    function stopStudioPolling() {
+      if (state.studioPollTimer) { clearInterval(state.studioPollTimer); state.studioPollTimer = null; }
+    }
+    async function pollStudioJob() {
+      try {
+        const res = await api("/api/studio/job");
+        const job = res.job;
+        state.studioJob = job;
+        renderStudioProgress();
+        if (job?.created_images?.length) await loadStudioImages();
+        if (!job || !["running", "cancelling"].includes(job.status)) {
+          stopStudioPolling();
+          await loadStudioImages();
+          if (job?.status === "done") showToast("Đã hoàn tất!");
+          else if (job?.status === "done_with_errors") showToast(`Hoàn tất (có ${job.errors.length} lỗi).`, true);
+          else if (job?.status === "failed") showToast(job.current_label || "Tạo ảnh thất bại.", true);
+        }
+      } catch {
+        stopStudioPolling();
+      }
+    }
+
+    async function startOrCancelStudioGen() {
+      const running = state.studioJob && ["running", "cancelling"].includes(state.studioJob.status);
+      if (running) {
+        await api("/api/studio/job/cancel", { method: "POST" });
+        showToast("Đang dừng...");
+        return;
+      }
+      if (state.pendingAutoStudio) {
+        state.pendingAutoStudio = null;
+        renderStudioProgress();
+        showToast("Đã huỷ chờ tạo ảnh.");
+        return;
+      }
+      const prompt = $("st-prompt").value.trim();
+      if (!prompt) return showToast("Nhập prompt trước.", true);
+      if (state.studioMode === "edit" && !state.studioEditSource) {
+        return showToast("Chọn hoặc tải lên ảnh cần sửa.", true);
+      }
+
+      const stepsRaw = $("st-steps").value.trim();
+      const cfgRaw = $("st-cfg").value.trim();
+      const seedRaw = $("st-seed").value.trim();
+      const presetId = state.studioMode === "edit" ? $("st-edit-preset").value : $("st-preset").value;
+      const payload = {
+        mode: state.studioMode,
+        preset_id: presetId,
+        prompt,
+        negative_prompt: $("st-neg").value.trim(),
+        loras: state.studioMode === "create"
+          ? state.studioLoras.map((l) => ({ id: l.id, name: l.name, filename: l.filename, strength: l.strength }))
+          : [],
+        aspect_ratio: $("st-ratio").value || "3:4",
+        count: Number($("st-count").value || 1),
+        steps: stepsRaw ? Number(stepsRaw) : null,
+        cfg: cfgRaw ? Number(cfgRaw) : null,
+        seed: seedRaw ? Number(seedRaw) : null,
+        source_image_id: state.studioMode === "edit" ? (state.studioEditSource?.id ?? null) : null,
+        source_image_b64: state.studioMode === "edit" && !state.studioEditSource?.id ? (state.studioEditSource?.b64 ?? null) : null,
+        mask_image_b64: state.studioMode === "edit" ? state.studioMaskB64 : null,
+      };
+
+      const needEdit = state.studioMode === "edit";
+      const matchPod = state.sessions.find((s) => {
+        if (["terminated", "stopped", "error"].includes(s.status)) return false;
+        const nameLow = String(s.name || "").toLowerCase();
+        if (nameLow.includes("train")) return false;
+        if (needEdit) return String(s.preset_id || "").includes("klein");
+        return s.preset_id === presetId;
+      });
+      if (!matchPod) {
+        state.pendingAutoStudio = payload;
+        renderStudioProgress();
+        const tplId = needEdit ? "tpl-dataset-klein9b" : "tpl-studio-moss";
+        const override = needEdit ? null : {
+          preset_id: presetId,
+          lora_ids: state.studioLoras.map((l) => l.id).filter(Boolean),
+        };
+        const sess = await launchTemplate(tplId, override, { stayOnTab: true, openDrawer: false });
+        if (!sess) {
+          state.pendingAutoStudio = null;
+          renderStudioProgress();
+        }
+        return;
+      }
+      if (matchPod.status !== "ready") {
+        state.pendingAutoStudio = payload;
+        state.activePodId = matchPod.pod_id;
+        startPolling();
+        renderStudioProgress();
+        showToast("Sẽ tự động tạo ảnh ngay khi máy sẵn sàng.");
+        return;
+      }
+      await _triggerStudioGenerate({ ...payload, pod_id: matchPod.pod_id });
+    }
+
+    async function _triggerStudioGenerate(payload) {
+      try {
+        state.studioJob = await api("/api/studio/generate", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        renderStudioProgress();
+        startStudioPolling();
+      } catch (e) { showToast(e.message, true); }
+    }
+
     // Theme (Auto Sunrise/Sunset · Light · Dark)
     const THEME_ICONS = {
       auto: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none"/></svg>`,
@@ -4110,6 +4927,8 @@
         await Promise.all([loadAllPods(), loadDatasets()]);
         renderTrainDatasetOptions();
         await loadTrainJobs();
+        renderStudioControls();
+        await loadStudioImages();
       } catch (e) {
         showToast("Lỗi khởi tạo: " + e.message, true);
       }

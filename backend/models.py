@@ -363,3 +363,46 @@ class TrainJobOut(BaseModel):
     elapsed_s: float = 0.0
     pod_cost_usd: float = 0.0
     pod_stage: str | None = None
+
+
+class StudioLoraSpec(BaseModel):
+    id: int | None = None
+    name: str = ""
+    filename: str = ""
+    strength: float = Field(default=0.9, ge=-2.0, le=2.0)
+
+
+class StudioGenerateRequest(BaseModel):
+    mode: Literal["create", "edit"] = "create"
+    preset_id: str = Field(min_length=1, max_length=100)
+    prompt: str = Field(min_length=1, max_length=4000)
+    negative_prompt: str = ""
+    loras: list[StudioLoraSpec] = Field(default_factory=list)
+    aspect_ratio: Literal["1:1", "3:4", "4:3", "9:16", "16:9"] = "3:4"
+    count: int = Field(default=1, ge=1, le=4)
+    steps: int | None = Field(default=None, ge=1, le=80)
+    cfg: float | None = Field(default=None, ge=0.5, le=15.0)
+    seed: int | None = None
+    pod_id: str | None = None
+    source_image_id: int | None = None
+    source_image_b64: str | None = None
+    mask_image_b64: str | None = None
+
+
+class StudioImageOut(BaseModel):
+    id: int
+    filename: str
+    url: str
+    mode: str
+    preset_id: str
+    preset_name: str
+    prompt: str
+    negative_prompt: str = ""
+    loras: list[dict[str, Any]] = Field(default_factory=list)
+    width: int
+    height: int
+    steps: int
+    cfg: float
+    seed: int
+    source_image_id: int | None = None
+    created_at: str
