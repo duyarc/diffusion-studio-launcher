@@ -139,6 +139,7 @@
       --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.65);
       --panel-shadow: none;
       --timer-ink: #818cf8;
+      --matrix-off: #334155;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --radius: 10px;
     }
@@ -185,6 +186,7 @@
       --shadow-modal: 0 20px 50px rgba(15, 23, 42, 0.18);
       --panel-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
       --timer-ink: #6366f1;
+      --matrix-off: #d1d5db;
     }
 
     * { box-sizing: border-box; }
@@ -311,6 +313,59 @@
     .pod-status-btn:hover { background: var(--surface-2); border-color: var(--dim); }
     .pod-status-btn.warn { border-color: var(--warn-border); }
     .pod-status-btn.err { border-color: var(--danger-border); }
+    .pod-slot {
+      width: 14px;
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .pod-matrix {
+      display: inline-grid;
+      grid-template-columns: repeat(2, 3px);
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .pod-matrix i {
+      display: block;
+      width: 3px;
+      height: 3px;
+      border-radius: 50%;
+      background: var(--matrix-off);
+      animation: pod-matrix-wave 1.4s ease-in-out infinite;
+    }
+    /* Bottom-to-top rising wave across 4 rows (8 dots) */
+    .pod-matrix i:nth-child(7), .pod-matrix i:nth-child(8) { animation-delay: 0s; }
+    .pod-matrix i:nth-child(5), .pod-matrix i:nth-child(6) { animation-delay: 0.16s; }
+    .pod-matrix i:nth-child(3), .pod-matrix i:nth-child(4) { animation-delay: 0.32s; }
+    .pod-matrix i:nth-child(1), .pod-matrix i:nth-child(2) { animation-delay: 0.48s; }
+    @keyframes pod-matrix-wave {
+      0%, 100% {
+        background: var(--matrix-off);
+        opacity: 0.7;
+        transform: scale(0.9);
+      }
+      18%, 55% {
+        background: var(--timer-ink);
+        opacity: 1;
+        transform: scale(1);
+      }
+      78% {
+        background: var(--matrix-off);
+        opacity: 0.7;
+        transform: scale(0.9);
+      }
+    }
+    .pod-matrix.sm {
+      transform: scale(0.85);
+      vertical-align: middle;
+      margin-right: 6px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .pod-matrix i { animation: none; }
+      .pod-matrix i:nth-child(n+3) { background: var(--timer-ink); opacity: 1; }
+    }
     .pod-beacon {
       width: 9px;
       height: 9px;
@@ -1588,7 +1643,7 @@
     <div class="top-right">
       <button id="btn-cfg-warn" class="status-chip warn" style="display:none;" onclick="showCfgWarn()"></button>
       <button id="btn-active-chip" class="pod-status-btn" style="display:none;" onclick="toggleDrawer(true)">
-        <span id="active-chip-beacon" class="pod-beacon"></span>
+        <span id="active-chip-indicator" class="pod-slot"><span class="pod-beacon"></span></span>
         <span class="pod-ident">
           <span class="pod-ident-top">
             <span id="active-chip-name" class="pod-ident-name"></span>
@@ -2724,6 +2779,8 @@
       if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
     }
     const STOPWATCH_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="10" y1="2" x2="14" y2="2"/><line x1="12" y1="14" x2="15" y2="11"/><circle cx="12" cy="14" r="8"/></svg>`;
+    const POD_MATRIX_HTML = `<span class="pod-matrix" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>`;
+    const POD_MATRIX_SM_HTML = `<span class="pod-matrix sm" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>`;
     const STAGE_LABELS_VI = {
       provisioning: "Khởi tạo",
       syncing_models: "Đồng bộ model",
@@ -2785,7 +2842,9 @@
       chip.style.display = "inline-flex";
       stopBtn.style.display = "inline-flex";
       chip.className = "pod-status-btn" + (stateCls === "ok" ? "" : ` ${stateCls}`);
-      $("active-chip-beacon").className = `pod-beacon ${stateCls}`;
+      $("active-chip-indicator").innerHTML = stateCls === "warn"
+        ? POD_MATRIX_HTML
+        : `<span class="pod-beacon ${stateCls}"></span>`;
       $("active-chip-name").textContent = formatPodDisplayName(sess.name, sess.preset_name);
 
       const timerEl = $("active-chip-timer");
@@ -3180,6 +3239,8 @@
               ${state.remotePods.map((p) => {
                 const sess = state.sessions.find((s) => s.pod_id === p.pod_id);
                 const isRunning = p.status === "RUNNING";
+                const isBooting = ["CREATED", "INITIALIZING", "PROVISIONING", "STARTING"].includes(p.status)
+                  || (sess && ["provisioning", "syncing_models", "starting_comfy"].includes(sess.status));
                 const beaconCls = isRunning ? "ok" : (["EXITED", "STOPPED"].includes(p.status) ? "warn" : "");
                 const displayName = formatPodDisplayName(p.name, sess?.preset_name);
                 const timerTitle = buildTimerTitle(sess, null);
@@ -3187,7 +3248,7 @@
                   <tr>
                     <td>
                       <div class="pod-cell">
-                        <span class="pod-beacon ${beaconCls}"></span>
+                        <span class="pod-slot">${isBooting ? POD_MATRIX_HTML : `<span class="pod-beacon ${beaconCls}"></span>`}</span>
                         <div class="pod-ident">
                           <div class="pod-ident-top">
                             <span class="pod-ident-name">${esc(displayName)}</span>
@@ -3480,7 +3541,7 @@
         genBtn.disabled = false;
         genBtn.textContent = "Dừng";
         genBtn.className = "btn-danger-ghost btn-block";
-        $("ds-gen-label").textContent = stageText[st] || "Đang chuẩn bị máy...";
+        $("ds-gen-label").innerHTML = `${POD_MATRIX_SM_HTML}${esc(stageText[st] || "Đang chuẩn bị máy...")}`;
         $("ds-gen-count").textContent = `${stagePct[st] || 15}%`;
         $("ds-gen-fill").style.width = `${stagePct[st] || 15}%`;
       } else {
@@ -4188,7 +4249,7 @@
         const stagePct = { provisioning: 20, syncing_models: 55, starting_comfy: 85, ready: 98 };
         const st = state.activePodStage || "provisioning";
         progBar.style.display = "block";
-        $("tr-prog-label").textContent = st === "ready" ? "Đang gửi dataset & khởi chạy..." : "Đang chuẩn bị máy Train...";
+        $("tr-prog-label").innerHTML = `${POD_MATRIX_SM_HTML}${esc(st === "ready" ? "Đang gửi dataset & khởi chạy..." : "Đang chuẩn bị máy Train...")}`;
         $("tr-prog-stats").textContent = `${stagePct[st] || 15}%`;
         $("tr-prog-fill").style.width = `${stagePct[st] || 15}%`;
         startBtn.textContent = "Dừng";
@@ -4722,7 +4783,7 @@
         const stagePct = { provisioning: 20, syncing_models: 55, starting_comfy: 85, ready: 98 };
         const st = state.activePodStage || "provisioning";
         bar.style.display = "block";
-        $("st-prog-label").textContent = st === "ready" ? "Đang gửi yêu cầu..." : "Đang chuẩn bị máy...";
+        $("st-prog-label").innerHTML = `${POD_MATRIX_SM_HTML}${esc(st === "ready" ? "Đang gửi yêu cầu..." : "Đang chuẩn bị máy...")}`;
         $("st-prog-count").textContent = `${stagePct[st] || 15}%`;
         $("st-prog-fill").style.width = `${stagePct[st] || 15}%`;
         btn.textContent = "Dừng";
