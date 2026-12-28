@@ -1082,6 +1082,44 @@ class IdleWatchdog:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
+    def _auto_rescue_train_pod(
+        self,
+        sess: dict[str, Any],
+        *,
+        agent_transport: httpx.BaseTransport | None = None,
+    ) -> bool:
+        """Auto-upload latest unsaved checkpoint to HF Private before a train pod stops."""
+        if not self.settings.hf_private_repo or not self.settings.hf_token:
+            return False
+        from backend.db import get_latest_train_job_for_pod
+        from backend.models import TrainPublishRequest
+        from backend.services.train_service import poll_train_job, publish_train_checkpoint
+
+        job = get_latest_train_job_for_pod(self.settings.db_path, sess["pod_id"])
+        if not job or job.get("saved_lora_id") is not None:
+            return False
+        try:
+            polled = poll_train_job(self.settings, job["id"], agent_transport=agent_transport)
+            if polled.get("saved_lora_id") is not None:
+                return True
+            ckpts = polled.get("checkpoints") or []
+            if not ckpts:
+                return False
+            latest = ckpts[-1]
+            publish_train_checkpoint(
+                self.settings,
+                job["id"],
+                TrainPublishRequest(
+                    step=int(latest["step"]),
+                    filename=str(latest["filename"]),
+                    terminate_pod=False,
+                ),
+                agent_transport=agent_transport,
+            )
+            return True
+        except Exception:
+            return False
+
     def run_once(
         self,
         *,
@@ -1089,11 +1127,11 @@ class IdleWatchdog:
         agent_transport: httpx.BaseTransport | None = None,
     ) -> list[str]:
         terminated: list[str] = []
+        now_dt = datetime.now(timezone.utc)
         active = list_pod_sessions(self.settings.db_path, active_only=True)
         for sess in active:
             idle_min = int(sess.get("idle_terminate_minutes") or 0)
-            if idle_min <= 0:
-                continue
+            is_train_name = "train" in str(sess.get("name") or "").lower()
             try:
                 live = get_pod_live_status(
                     self.settings,
@@ -1103,7 +1141,17 @@ class IdleWatchdog:
                 )
             except Exception:
                 continue
+            is_train = live.get("pod_mode") == "train" or is_train_name
             if live.get("stage") != "ready":
+                continue
+
+            # Pre-stop safety rescue: if RunPod auto_stop_at is <= 3m away, save latest checkpoint now
+            if is_train:
+                auto_stop_dt = _parse_iso(sess.get("auto_stop_at"))
+                if auto_stop_dt and (auto_stop_dt - now_dt).total_seconds() <= 180.0:
+                    self._auto_rescue_train_pod(sess, agent_transport=agent_transport)
+
+            if idle_min <= 0:
                 continue
             if live.get("active_jobs", 0) > 0:
                 continue
@@ -1114,6 +1162,8 @@ class IdleWatchdog:
                 continue
             if float(idle_s) >= idle_min * 60.0:
                 try:
+                    if is_train:
+                        self._auto_rescue_train_pod(sess, agent_transport=agent_transport)
                     terminate_pod_session(
                         self.settings,
                         sess["pod_id"],

@@ -13,11 +13,19 @@ from fastapi.testclient import TestClient
 
 import pod.train_agent as train_agent
 from backend.config import Settings, get_settings
-from backend.db import create_dataset, create_dataset_image, create_pod_session, init_db, list_loras, utc_now_iso
+from backend.db import (
+    create_dataset,
+    create_dataset_image,
+    create_pod_session,
+    create_train_job,
+    init_db,
+    list_loras,
+    utc_now_iso,
+)
 from backend.main import app
 from backend.models import TrainPublishRequest, TrainStartRequest
 from backend.services.dataset_service import dataset_images_dir
-from backend.services.pod_orchestrator import get_pod_live_status, launch_pod_from_template
+from backend.services.pod_orchestrator import IdleWatchdog, get_pod_live_status, launch_pod_from_template
 from backend.services.train_service import (
     build_moss_aitoolkit_yaml,
     get_train_sample_path,
@@ -364,3 +372,178 @@ def test_train_pod_live_status_reports_ready_not_syncing_models(tmp_path: Path) 
     assert live["stage"] == "ready"
     assert live["pod_mode"] == "train"
     assert live["training_status"] == "running"
+
+
+def test_idle_watchdog_rescues_unsaved_train_checkpoint_before_terminate(tmp_path: Path) -> None:
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    now = utc_now_iso()
+    create_pod_session(
+        s.db_path,
+        {
+            "pod_id": "pod_rescue",
+            "name": "tpl-train-moss",
+            "gpu_id": "NVIDIA A40",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.59,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "agent_token": "tok_r",
+            "comfy_url": "https://pod_rescue-8188.proxy.runpod.net",
+            "agent_url": "https://pod_rescue-8189.proxy.runpod.net",
+            "status": "ready",
+            "disk_gb": 60,
+            "auto_stop_at": "2099-01-01T00:00:00+00:00",
+            "idle_terminate_minutes": 2,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+    create_train_job(
+        s.db_path,
+        {
+            "id": "tr_rescue",
+            "dataset_id": "ds_x",
+            "dataset_name": "DS",
+            "trigger_word": "trieudang",
+            "lora_name": "trieudang_moss",
+            "status": "running",
+        }
+        | {"pod_id": "pod_rescue"},
+    )
+
+    events: list[str] = []
+
+    def agent_handler(req: httpx.Request) -> httpx.Response:
+        events.append(f"{req.method} {req.url.path}")
+        if req.url.path == "/health":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "mode": "train",
+                    "comfy_ready": True,
+                    "active_jobs": 0,
+                    "training_status": "completed",
+                    "idle_seconds": 300.0,
+                    "disk_free_gb": 30.0,
+                },
+            )
+        if req.url.path == "/jobs":
+            return httpx.Response(200, json={"jobs": []})
+        if req.url.path == "/models":
+            return httpx.Response(200, json={"models": []})
+        if req.url.path == "/train/status":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "current_step": 1200,
+                    "total_steps": 1200,
+                    "checkpoints": [
+                        {"filename": "trieudang_moss_000000600.safetensors", "step": 600, "size_bytes": 100, "is_final": False},
+                        {"filename": "trieudang_moss_000001200.safetensors", "step": 1200, "size_bytes": 120, "is_final": True},
+                    ],
+                    "samples": [],
+                },
+            )
+        if req.url.path == "/train/publish":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "mirrored_hf_path": "loras/trieudang_moss_step1200.safetensors",
+                    "sha256": "abc123",
+                    "size_bytes": 120,
+                },
+            )
+        return httpx.Response(404)
+
+    class _MockRP:
+        def __init__(self) -> None:
+            self.terminated: list[str] = []
+
+        def get_pod(self, pod_id: str) -> dict[str, Any]:
+            return {"id": pod_id, "desiredStatus": "RUNNING", "restarts": {"count": 0}}
+
+        def terminate_pod(self, pod_id: str) -> None:
+            events.append(f"TERMINATE {pod_id}")
+            self.terminated.append(pod_id)
+
+    rp = _MockRP()
+    wd = IdleWatchdog(s)
+    killed = wd.run_once(runpod_client=rp, agent_transport=httpx.MockTransport(agent_handler))  # type: ignore[arg-type]
+    assert killed == ["pod_rescue"]
+    assert "POST /train/publish" in events
+    assert events.index("POST /train/publish") < events.index("TERMINATE pod_rescue")
+    loras = list_loras(s.db_path)
+    assert len(loras) == 1
+    assert loras[0]["mirrored_hf_path"] == "loras/trieudang_moss_step1200.safetensors"
+
+
+def test_poll_train_job_registers_cloud_auto_published_lora(tmp_path: Path) -> None:
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    now = utc_now_iso()
+    create_pod_session(
+        s.db_path,
+        {
+            "pod_id": "pod_cloud",
+            "name": "tpl-train-moss",
+            "gpu_id": "NVIDIA A40",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.59,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "agent_token": "tok_c",
+            "comfy_url": "https://pod_cloud-8188.proxy.runpod.net",
+            "agent_url": "https://pod_cloud-8189.proxy.runpod.net",
+            "status": "ready",
+            "disk_gb": 60,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 10,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+    create_train_job(
+        s.db_path,
+        {
+            "id": "tr_cloud",
+            "dataset_id": "ds_c",
+            "dataset_name": "DS",
+            "trigger_word": "trieudang",
+            "lora_name": "trieudang_moss",
+            "pod_id": "pod_cloud",
+            "status": "running",
+        },
+    )
+
+    def agent_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/train/status":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "current_step": 1200,
+                    "total_steps": 1200,
+                    "checkpoints": [],
+                    "samples": [],
+                    "auto_published": {
+                        "filename": "trieudang_moss.safetensors",
+                        "step": 1200,
+                        "mirrored_hf_path": "loras/trieudang_moss_step1200.safetensors",
+                        "sha256": "deadbeef",
+                        "size_bytes": 555,
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    polled = poll_train_job(s, "tr_cloud", agent_transport=httpx.MockTransport(agent_handler))
+    assert polled["status"] == "completed"
+    assert polled["saved_step"] == 1200
+    assert polled["saved_lora_id"] is not None
+    loras = list_loras(s.db_path)
+    assert len(loras) == 1
+    assert loras[0]["filename"] == "trieudang_moss_step1200.safetensors"

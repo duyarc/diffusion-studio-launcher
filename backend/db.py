@@ -237,8 +237,8 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "gpu_id": "NVIDIA A40",
         "cloud": "SECURE",
         "disk_gb": 60,
-        "auto_stop_minutes": 60,
-        "idle_terminate_minutes": 2,
+        "auto_stop_minutes": 120,
+        "idle_terminate_minutes": 10,
         "auto_fallback": True,
         "max_fallback_price_usd": 0.90,
         "mirror_to_hf_private": True,
@@ -581,6 +581,14 @@ def init_db(db_path: Path) -> None:
             conn.execute("ALTER TABLE datasets ADD COLUMN subject_class TEXT NOT NULL DEFAULT ''")
         except sqlite3.OperationalError:
             pass
+        conn.execute(
+            """
+            UPDATE pod_templates
+            SET auto_stop_minutes = 120, idle_terminate_minutes = 10
+            WHERE id = 'tpl-train-moss' AND is_builtin = 1
+              AND auto_stop_minutes = 60
+            """
+        )
         now = utc_now_iso()
         for tpl in BUILTIN_TEMPLATES:
             conn.execute(
@@ -1280,6 +1288,15 @@ def list_train_jobs(db_path: Path, limit: int = 30) -> list[dict[str, Any]]:
 def get_train_job(db_path: Path, job_id: str) -> dict[str, Any] | None:
     with _connect(db_path) as conn:
         row = conn.execute("SELECT * FROM train_jobs WHERE id = ?", (job_id,)).fetchone()
+        return _row_to_train_job(row) if row else None
+
+
+def get_latest_train_job_for_pod(db_path: Path, pod_id: str) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM train_jobs WHERE pod_id = ? ORDER BY created_at DESC LIMIT 1",
+            (pod_id,),
+        ).fetchone()
         return _row_to_train_job(row) if row else None
 
 

@@ -38,6 +38,7 @@ class TrainStartPayload(BaseModel):
     run_name: str = Field(min_length=1, max_length=64)
     config_yaml: str = Field(min_length=10)
     total_steps: int = Field(default=1200, ge=1, le=50000)
+    auto_publish_hf_prefix: str | None = None
 
 
 class TrainPublishPayload(BaseModel):
@@ -158,6 +159,8 @@ class _TrainRunner:
         self.logs: deque[str] = deque(maxlen=300)
         self.last_activity_ts: float = time.monotonic()
         self._cancel_requested: bool = False
+        self.auto_publish_hf_prefix: str | None = None
+        self.auto_published: dict[str, Any] | None = None
 
     def touch(self) -> None:
         with self._lock:
@@ -221,6 +224,8 @@ class _TrainRunner:
             self.started_ts = time.time()
             self.finished_ts = None
             self._cancel_requested = False
+            self.auto_publish_hf_prefix = (payload.auto_publish_hf_prefix or "").strip() or None
+            self.auto_published = None
             self.logs.clear()
             self.last_activity_ts = time.monotonic()
 
@@ -258,6 +263,10 @@ class _TrainRunner:
                         self._parse_line(line)
                         self.last_activity_ts = time.monotonic()
             rc = proc.wait()
+            should_auto_publish = False
+            auto_prefix: str | None = None
+            auto_run_name: str | None = None
+            auto_total_steps = 0
             with self._lock:
                 self.finished_ts = time.time()
                 self.last_activity_ts = time.monotonic()
@@ -267,15 +276,47 @@ class _TrainRunner:
                     self.status = "completed"
                     if self.total_steps > 0:
                         self.current_step = self.total_steps
+                    if self.auto_publish_hf_prefix and self.run_name:
+                        should_auto_publish = True
+                        auto_prefix = self.auto_publish_hf_prefix
+                        auto_run_name = self.run_name
+                        auto_total_steps = self.total_steps
                 else:
                     self.status = "failed"
                     tail = self.logs[-1] if self.logs else f"Exit code {rc}"
                     self.error = f"ai-toolkit exited ({rc}): {tail[:240]}"
+            if should_auto_publish and auto_prefix and auto_run_name:
+                self._try_auto_publish(auto_run_name, auto_total_steps, auto_prefix)
         except Exception as exc:
             with self._lock:
                 self.status = "failed"
                 self.error = str(exc)
                 self.finished_ts = time.time()
+
+    def _try_auto_publish(self, run_name: str, total_steps: int, hf_prefix: str) -> None:
+        try:
+            run_dir = TRAIN_WORKSPACE / "output" / run_name
+            ckpts = scan_checkpoints(run_dir, total_steps)
+            if not ckpts:
+                with self._lock:
+                    self.logs.append("[auto-publish] No checkpoints found to upload.")
+                return
+            latest = ckpts[-1]
+            repo_path = f"{hf_prefix.strip().rstrip('/')}_step{latest['step']}.safetensors".lstrip("/")
+            with self._lock:
+                self.logs.append(f"[auto-publish] Uploading {latest['filename']} -> {repo_path} ...")
+            meta = _upload_checkpoint_to_hf(run_name, latest["filename"], repo_path)
+            with self._lock:
+                self.auto_published = {
+                    "filename": latest["filename"],
+                    "step": int(latest["step"]),
+                    **meta,
+                }
+                self.logs.append(f"[auto-publish] Uploaded successfully -> {repo_path}")
+                self.last_activity_ts = time.monotonic()
+        except Exception as exc:
+            with self._lock:
+                self.logs.append(f"[auto-publish] Failed: {exc}")
 
     def stop(self) -> dict[str, Any]:
         with self._lock:
@@ -318,6 +359,7 @@ class _TrainRunner:
                 "loss": self.loss,
                 "elapsed_s": elapsed_s,
                 "error": self.error,
+                "auto_published": self.auto_published,
                 "logs_tail": list(self.logs)[-120:],
             }
         run_dir = TRAIN_WORKSPACE / "output" / run_name if run_name else None
@@ -446,18 +488,15 @@ def get_sample(run_name: str, filename: str) -> FileResponse:
     return FileResponse(path)
 
 
-@app.post("/train/publish", dependencies=[Depends(verify_auth)])
-def publish_checkpoint(payload: TrainPublishPayload) -> dict[str, Any]:
-    rn = _validate_id(payload.run_name, "run_name")
-    fn = _validate_filename(payload.filename)
+def _upload_checkpoint_to_hf(run_name: str, filename: str, repo_path: str) -> dict[str, Any]:
     repo_id = (os.getenv("HF_PRIVATE_REPO") or "").strip()
     token = (os.getenv("HF_TOKEN") or "").strip()
     if not repo_id or not token:
         raise HTTPException(status_code=400, detail="HF_PRIVATE_REPO or HF_TOKEN missing on Pod")
 
-    ckpt_path = _resolve_under(TRAIN_WORKSPACE / "output", rn, fn)
+    ckpt_path = _resolve_under(TRAIN_WORKSPACE / "output", run_name, filename)
     if not ckpt_path.exists() or not ckpt_path.is_file():
-        raise HTTPException(status_code=404, detail=f"Checkpoint not found: {fn}")
+        raise HTTPException(status_code=404, detail=f"Checkpoint not found: {filename}")
 
     h = hashlib.sha256()
     with ckpt_path.open("rb") as f:
@@ -466,8 +505,8 @@ def publish_checkpoint(payload: TrainPublishPayload) -> dict[str, Any]:
     sha256 = h.hexdigest()
     size_bytes = ckpt_path.stat().st_size
 
-    repo_path = payload.hf_repo_path.lstrip("/")
-    if ".." in repo_path.split("/"):
+    clean_repo_path = repo_path.lstrip("/")
+    if ".." in clean_repo_path.split("/"):
         raise HTTPException(status_code=400, detail="Invalid hf_repo_path")
 
     from huggingface_hub import HfApi
@@ -475,14 +514,21 @@ def publish_checkpoint(payload: TrainPublishPayload) -> dict[str, Any]:
     api = HfApi(token=token)
     api.upload_file(
         path_or_fileobj=str(ckpt_path),
-        path_in_repo=repo_path,
+        path_in_repo=clean_repo_path,
         repo_id=repo_id,
         repo_type="model",
     )
-    runner.touch()
     return {
-        "ok": True,
-        "mirrored_hf_path": repo_path,
+        "mirrored_hf_path": clean_repo_path,
         "sha256": sha256,
         "size_bytes": size_bytes,
     }
+
+
+@app.post("/train/publish", dependencies=[Depends(verify_auth)])
+def publish_checkpoint(payload: TrainPublishPayload) -> dict[str, Any]:
+    rn = _validate_id(payload.run_name, "run_name")
+    fn = _validate_filename(payload.filename)
+    meta = _upload_checkpoint_to_hf(rn, fn, payload.hf_repo_path)
+    runner.touch()
+    return {"ok": True, **meta}

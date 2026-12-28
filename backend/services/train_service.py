@@ -337,6 +337,11 @@ def start_train_job(
                     "run_name": lora_name,
                     "config_yaml": cfg_yaml,
                     "total_steps": req.steps,
+                    "auto_publish_hf_prefix": (
+                        f"loras/{lora_name}"
+                        if (settings.hf_private_repo and settings.hf_token)
+                        else None
+                    ),
                 },
             )
             r_st.raise_for_status()
@@ -422,6 +427,27 @@ def poll_train_job(
                 }
                 if remote_status in ("completed", "failed", "cancelled") and not job.get("finished_at"):
                     updates["finished_at"] = utc_now_iso()
+                auto_pub = st.get("auto_published")
+                if isinstance(auto_pub, dict) and auto_pub.get("mirrored_hf_path") and job.get("saved_lora_id") is None:
+                    uploaded_path = str(auto_pub["mirrored_hf_path"])
+                    step_num = int(auto_pub.get("step") or st.get("current_step") or job.get("steps") or 0)
+                    lora = create_lora(
+                        settings.db_path,
+                        {
+                            "name": f"{job['lora_name']} (step {step_num})",
+                            "base_model": "MOSS Image",
+                            "source": "hf_private",
+                            "hf_repo_id": settings.hf_private_repo,
+                            "hf_filename": uploaded_path,
+                            "filename": Path(uploaded_path).name,
+                            "sha256": auto_pub.get("sha256"),
+                            "size_bytes": auto_pub.get("size_bytes"),
+                            "trigger_words": [job["trigger_word"]],
+                            "mirrored_hf_path": uploaded_path,
+                        },
+                    )
+                    updates["saved_lora_id"] = int(lora["id"])
+                    updates["saved_step"] = step_num
                 job = update_train_job(settings.db_path, job_id, **updates) or job
                 logs_tail = list(st.get("logs_tail") or [])
                 elapsed_s = float(st.get("elapsed_s") or elapsed_s)
