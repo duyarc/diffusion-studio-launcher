@@ -253,6 +253,11 @@ class DatasetCreateRequest(BaseModel):
     id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9\-_]{1,63}$")
 
 
+class DatasetPatchRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    trigger_word: str | None = Field(default=None, min_length=1, max_length=48)
+
+
 class DatasetImageOut(BaseModel):
     id: int
     dataset_id: str

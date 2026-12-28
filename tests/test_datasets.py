@@ -129,6 +129,12 @@ def test_dataset_crud_upload_caption_and_export(tmp_path: Path) -> None:
         txt_file = dataset_images_dir(settings.db_path, ds_id) / (Path(imgs[0]["filename"]).stem + ".txt")
         assert txt_file.read_text(encoding="utf-8") == "ohwx_mina, studio close-up portrait"
 
+        # Updating dataset trigger_word propagates to existing captions and .txt files
+        ds_patch = client.patch(f"/api/datasets/{ds_id}", json={"trigger_word": "mina_v2"})
+        assert ds_patch.status_code == 200
+        assert ds_patch.json()["trigger_word"] == "mina_v2"
+        assert txt_file.read_text(encoding="utf-8") == "mina_v2, studio close-up portrait"
+
         # Export contains only selected image + caption
         exp = prepare_dataset_export(settings.db_path, ds_id)
         assert exp["image_count"] == 1

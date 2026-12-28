@@ -1038,7 +1038,7 @@
 
           <div class="field">
             <label for="ds-trigger">Từ khoá nhân vật <i class="tip" tabindex="0" data-tip="Gắn vào đầu mọi file .txt caption để train LoRA MOSS.">i</i></label>
-            <input id="ds-trigger" class="mono" type="text" readonly placeholder="Chưa chọn dataset" />
+            <input id="ds-trigger" class="mono" type="text" placeholder="Chưa chọn dataset" onkeydown="if(event.key==='Enter'){this.blur();}" onblur="saveDatasetTrigger()" />
           </div>
 
           <div class="field">
@@ -2385,6 +2385,27 @@
         await loadDatasets();
         showToast("Đã xóa dataset.");
       } catch (e) { showToast(e.message, true); }
+    }
+
+    async function saveDatasetTrigger() {
+      if (!state.currentDataset) return;
+      const next = $("ds-trigger").value.trim();
+      if (!next) {
+        $("ds-trigger").value = state.currentDataset.trigger_word;
+        return;
+      }
+      if (next === state.currentDataset.trigger_word) return;
+      try {
+        await api(`/api/datasets/${encodeURIComponent(state.currentDataset.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ trigger_word: next }),
+        });
+        await selectDataset(state.currentDataset.id);
+        showToast("Đã cập nhật từ khoá & đồng bộ caption.");
+      } catch (e) {
+        $("ds-trigger").value = state.currentDataset.trigger_word;
+        showToast(e.message, true);
+      }
     }
 
     function renderDatasetView() {

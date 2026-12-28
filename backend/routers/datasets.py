@@ -20,6 +20,7 @@ from backend.db import (
     get_dataset_image,
     list_dataset_images,
     list_datasets,
+    update_dataset,
     update_dataset_image,
 )
 from backend.models import (
@@ -28,6 +29,7 @@ from backend.models import (
     DatasetImageOut,
     DatasetImagePatchRequest,
     DatasetOut,
+    DatasetPatchRequest,
 )
 from backend.services.dataset_service import (
     SHOT_PACKS,
@@ -93,6 +95,41 @@ def api_get_dataset(
         "images": images,
         "job": get_dataset_job_status(dataset_id),
     }
+
+
+@router.patch("/{dataset_id}", response_model=DatasetOut)
+def api_patch_dataset(
+    dataset_id: str,
+    payload: DatasetPatchRequest,
+    settings: Settings = Depends(get_settings),
+) -> DatasetOut:
+    existing = get_dataset(settings.db_path, dataset_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    updates: dict[str, Any] = {}
+    if payload.name is not None and payload.name.strip():
+        updates["name"] = payload.name.strip()
+    old_trigger = existing["trigger_word"].strip()
+    new_trigger = payload.trigger_word.strip() if payload.trigger_word is not None else old_trigger
+    if payload.trigger_word is not None and new_trigger:
+        updates["trigger_word"] = new_trigger
+    if updates:
+        update_dataset(settings.db_path, dataset_id, **updates)
+
+    if new_trigger and new_trigger != old_trigger:
+        img_dir = dataset_images_dir(settings.db_path, dataset_id)
+        for im in list_dataset_images(settings.db_path, dataset_id):
+            cap = (im.get("caption") or "").strip()
+            new_cap: str | None = None
+            if cap == old_trigger:
+                new_cap = new_trigger
+            elif cap.startswith(old_trigger + ",") or cap.startswith(old_trigger + " "):
+                new_cap = new_trigger + cap[len(old_trigger) :]
+            if new_cap is not None and new_cap != cap:
+                update_dataset_image(settings.db_path, im["id"], caption=new_cap)
+                write_caption_txt(img_dir, im["filename"], new_cap)
+
+    return DatasetOut(**get_dataset(settings.db_path, dataset_id))  # type: ignore[arg-type]
 
 
 @router.delete("/{dataset_id}")
