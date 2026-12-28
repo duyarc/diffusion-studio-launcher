@@ -1051,6 +1051,31 @@
       box-shadow: 0 0 0 1px var(--accent);
     }
     .ds-card.dropped { opacity: 0.45; }
+    .ds-card.regenerating img { opacity: 0.45; filter: blur(1px); }
+    .ds-card-loading {
+      position: absolute;
+      inset: 0;
+      background: rgba(9, 12, 18, 0.55);
+      color: #eef2f8;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      pointer-events: none;
+      z-index: 3;
+    }
+    .ds-spinner {
+      width: 18px;
+      height: 18px;
+      border: 2px solid rgba(255, 255, 255, 0.25);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: ds-spin 0.75s linear infinite;
+    }
+    @keyframes ds-spin { to { transform: rotate(360deg); } }
     .ds-card img {
       width: 100%;
       height: 100%;
@@ -1583,6 +1608,9 @@
       activePodId: null,
       activePodStage: null,
       pendingAutoGen: null,
+      pendingRegen: null,
+      regenJob: null,
+      regenTimer: null,
       pollTimer: null,
       lastResolved: null,
       modalSelectedLoras: new Set(),
@@ -2143,6 +2171,17 @@
             showToast(live.error || "Pod đã dừng trước khi kịp sinh ảnh.", true);
           }
         }
+        if (state.pendingRegen) {
+          if (live.stage === "ready") {
+            const pend = state.pendingRegen;
+            state.pendingRegen = null;
+            _executeRegenerateImage({ ...pend, podId: live.session.pod_id });
+          } else if (["terminated", "stopped"].includes(live.stage) || (live.error && String(live.error).includes("crash-loop"))) {
+            state.pendingRegen = null;
+            renderDatasetView();
+            showToast(live.error || "Pod đã dừng trước khi kịp tạo lại ảnh.", true);
+          }
+        }
 
         if (["terminated", "stopped"].includes(live.stage)) {
           stopPolling();
@@ -2644,17 +2683,29 @@
       // Generation progress bar & smart 1-click CTA
       const job = state.datasetJob;
       const running = job && ["running", "cancelling"].includes(job.status);
-      const waitingPod = !running && !!state.pendingAutoGen;
+      const regenRunning = !!(state.regenJob && state.regenJob.datasetId === state.currentDatasetId);
+      const waitingPod = !running && !regenRunning && (!!state.pendingAutoGen || !!state.pendingRegen);
       const genBtn = $("btn-ds-gen");
       const genBar = $("ds-gen-bar");
 
       if (running) {
         genBar.style.display = "block";
+        genBtn.disabled = false;
         genBtn.textContent = "Dừng";
         genBtn.className = "btn-danger-ghost btn-block";
         const pct = job.total ? Math.round((job.completed / job.total) * 100) : 0;
         $("ds-gen-label").textContent = job.current_label || "Đang sinh ảnh...";
         $("ds-gen-count").textContent = `${job.completed}/${job.total}`;
+        $("ds-gen-fill").style.width = `${pct}%`;
+      } else if (regenRunning) {
+        const elapsedSec = Math.max(0, Math.floor((Date.now() - state.regenJob.startedAt) / 1000));
+        const pct = Math.min(94, Math.round(10 + 84 * (1 - Math.exp(-elapsedSec / 14))));
+        genBar.style.display = "block";
+        genBtn.className = "btn-primary btn-block";
+        genBtn.textContent = "Sinh bộ ảnh";
+        genBtn.disabled = true;
+        $("ds-gen-label").textContent = `Đang tạo lại: ${state.regenJob.label}...`;
+        $("ds-gen-count").textContent = `${elapsedSec}s · ${pct}%`;
         $("ds-gen-fill").style.width = `${pct}%`;
       } else if (waitingPod) {
         const stagePct = { provisioning: 20, syncing_models: 55, starting_comfy: 85, ready: 98 };
@@ -2662,10 +2713,11 @@
           provisioning: "Đang chuẩn bị máy...",
           syncing_models: "Đang tải model...",
           starting_comfy: "Đang khởi động trình sinh ảnh...",
-          ready: "Đang bắt đầu sinh ảnh...",
+          ready: state.pendingRegen ? `Đang tạo lại: ${state.pendingRegen.label}...` : "Đang bắt đầu sinh ảnh...",
         };
         const st = state.activePodStage || "provisioning";
         genBar.style.display = "block";
+        genBtn.disabled = false;
         genBtn.textContent = "Dừng";
         genBtn.className = "btn-danger-ghost btn-block";
         $("ds-gen-label").textContent = stageText[st] || "Đang chuẩn bị máy...";
@@ -2673,6 +2725,7 @@
         $("ds-gen-fill").style.width = `${stagePct[st] || 15}%`;
       } else {
         genBar.style.display = "none";
+        genBtn.disabled = false;
         genBtn.className = "btn-primary btn-block";
         genBtn.textContent = "Sinh bộ ảnh";
       }
@@ -2716,22 +2769,30 @@
         grid.innerHTML = `<div class="empty" style="grid-column:1/-1;">${state.datasetImages.length ? "Không có ảnh khớp bộ lọc." : "Thả ảnh gốc ở cột trái để tự lọc và chọn Anchor."}</div>`;
         return;
       }
+      const activeRegenId = (state.regenJob?.datasetId === state.currentDatasetId ? state.regenJob.imageId : null)
+        ?? (state.pendingRegen?.datasetId === state.currentDatasetId ? state.pendingRegen.imageId : null);
       grid.innerHTML = list.map((im) => {
+        const isRegen = im.id === activeRegenId;
         const cls = ["ds-card"];
         if (im.id === state.focusedImageId) cls.push("focused");
         if (!im.is_selected) cls.push("dropped");
+        if (isRegen) cls.push("regenerating");
         const flagHtml = (im.flags || []).length
           ? `<span class="ds-card-flag">! ${esc(FLAG_LABELS[im.flags[0]] || im.flags[0])}</span>`
           : "";
         const label = im.shot_label || ANGLE_LABELS[im.angle_tag] || SHOT_LABELS[im.shot_type] || im.kind;
+        const loadingHtml = isRegen
+          ? `<div class="ds-card-loading"><span class="ds-spinner"></span><span>${state.pendingRegen && !state.regenJob ? "Đang bật máy..." : "Đang tạo lại..."}</span></div>`
+          : "";
         return `
           <div class="${cls.join(" ")}" onclick="focusDatasetImage(${im.id})" ondblclick="openLightbox('${esc(im.url)}')">
             <img src="${esc(im.url)}" alt="${esc(label)}" loading="lazy" />
+            ${loadingHtml}
             ${im.is_anchor ? `<span class="ds-card-anchor-dot">★</span>` : ""}
             <div class="ds-card-acts">
               <button class="ds-act-btn ${im.is_selected ? "ok" : ""}" title="${im.is_selected ? "Bỏ chọn" : "Giữ ảnh"}" onclick="event.stopPropagation();toggleImageSelected(${im.id})">✓</button>
               <button class="ds-act-btn ${im.is_anchor ? "on" : ""}" title="Đặt/bỏ Anchor" onclick="event.stopPropagation();toggleImageAnchor(${im.id})">★</button>
-              ${im.kind === "generated" ? `<button class="ds-act-btn" title="Tạo lại" onclick="event.stopPropagation();regenerateDatasetImageItem(${im.id})">↻</button>` : ""}
+              ${im.kind === "generated" ? `<button class="ds-act-btn" title="Tạo lại"${isRegen ? " disabled" : ""} onclick="event.stopPropagation();regenerateDatasetImageItem(${im.id})">↻</button>` : ""}
               <button class="ds-act-btn del" title="Xóa ảnh" onclick="event.stopPropagation();deleteDatasetImageItem(${im.id})">×</button>
             </div>
             <div class="ds-card-foot">
@@ -2814,18 +2875,89 @@
       } catch (e) { showToast(e.message, true); }
     }
 
+    function updateRegenProgressBar() {
+      if (!state.regenJob || state.regenJob.datasetId !== state.currentDatasetId) return;
+      const elapsedSec = Math.max(0, Math.floor((Date.now() - state.regenJob.startedAt) / 1000));
+      const pct = Math.min(94, Math.round(10 + 84 * (1 - Math.exp(-elapsedSec / 14))));
+      const countEl = $("ds-gen-count");
+      const fillEl = $("ds-gen-fill");
+      if (countEl) countEl.textContent = `${elapsedSec}s · ${pct}%`;
+      if (fillEl) fillEl.style.width = `${pct}%`;
+    }
+
     async function regenerateDatasetImageItem(id) {
       if (!state.currentDatasetId) return;
+      if (state.datasetJob && ["running", "cancelling"].includes(state.datasetJob.status)) {
+        showToast("Đang sinh bộ ảnh, hãy chờ xong hoặc dừng trước.", true);
+        return;
+      }
+      if (state.regenJob || state.pendingRegen) {
+        showToast("Đang tạo lại ảnh khác, vui lòng chờ xong.", true);
+        return;
+      }
+      const im = state.datasetImages.find((i) => i.id === id);
+      const label = im?.shot_label || "ảnh";
       const steps = Number($("ds-steps").value || 8);
       const cfg = Number($("ds-cfg").value || 1.0);
-      showToast("Đang tạo lại ảnh...");
-      try {
-        const updated = await api(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}/images/${id}/regenerate?steps=${steps}&cfg=${cfg}`, { method: "POST" });
-        const im = state.datasetImages.find((i) => i.id === id);
-        if (im) Object.assign(im, updated, { url: updated.url + "?t=" + Date.now() });
+      if (!state.activePodId) {
+        state.pendingRegen = { datasetId: state.currentDatasetId, imageId: id, label, steps, cfg };
         renderDatasetView();
+        const sess = await launchTemplate("tpl-dataset-klein9b", null, { stayOnTab: true, openDrawer: false });
+        if (!sess) {
+          state.pendingRegen = null;
+          renderDatasetView();
+        }
+        return;
+      }
+      if (state.activePodStage !== "ready") {
+        state.pendingRegen = { datasetId: state.currentDatasetId, imageId: id, label, steps, cfg };
+        renderDatasetView();
+        showToast("Sẽ tự động tạo lại ảnh ngay khi máy sẵn sàng.");
+        return;
+      }
+      await _executeRegenerateImage({
+        datasetId: state.currentDatasetId,
+        imageId: id,
+        label,
+        steps,
+        cfg,
+        podId: state.activePodId,
+      });
+    }
+
+    async function _executeRegenerateImage(req) {
+      state.regenJob = {
+        datasetId: req.datasetId,
+        imageId: req.imageId,
+        label: req.label,
+        startedAt: Date.now(),
+      };
+      renderDatasetView();
+      if (state.regenTimer) clearInterval(state.regenTimer);
+      state.regenTimer = setInterval(updateRegenProgressBar, 400);
+      try {
+        const podParam = req.podId ? `&pod_id=${encodeURIComponent(req.podId)}` : "";
+        const updated = await api(
+          `/api/datasets/${encodeURIComponent(req.datasetId)}/images/${req.imageId}/regenerate?steps=${req.steps}&cfg=${req.cfg}${podParam}`,
+          { method: "POST" }
+        );
+        const fillEl = $("ds-gen-fill");
+        const countEl = $("ds-gen-count");
+        if (fillEl) fillEl.style.width = "100%";
+        if (countEl) countEl.textContent = "100%";
+        const im = state.datasetImages.find((i) => i.id === req.imageId);
+        if (im) Object.assign(im, updated, { url: updated.url + "?t=" + Date.now() });
         showToast("Đã tạo lại ảnh.");
-      } catch (e) { showToast(e.message, true); }
+      } catch (e) {
+        showToast(e.message, true);
+      } finally {
+        if (state.regenTimer) {
+          clearInterval(state.regenTimer);
+          state.regenTimer = null;
+        }
+        state.regenJob = null;
+        renderDatasetView();
+      }
     }
 
     // Offline Browser Auto-Triage (Canvas quality + lazy MediaPipe FaceLandmarker)
@@ -3096,6 +3228,12 @@
         state.pendingAutoGen = null;
         renderDatasetView();
         showToast("Đã huỷ chờ tự động sinh ảnh (Pod vẫn đang chạy nếu bạn muốn dùng tiếp).");
+        return;
+      }
+      if (state.pendingRegen) {
+        state.pendingRegen = null;
+        renderDatasetView();
+        showToast("Đã huỷ chờ tạo lại ảnh.");
         return;
       }
       const hasAnchor = state.datasetImages.some((im) => im.is_anchor);
