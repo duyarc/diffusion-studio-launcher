@@ -1557,6 +1557,11 @@
       color: var(--muted);
     }
     .st-trigger-pill:hover { color: var(--text); border-color: var(--accent); }
+    .st-trigger-pill.active {
+      border-color: var(--ok-border);
+      color: var(--ok-ink);
+      background: var(--ok-bg);
+    }
     .st-edit-preview {
       position: relative;
       display: none;
@@ -2009,7 +2014,7 @@
 
           <div class="field">
             <label id="st-prompt-label" for="st-prompt">Prompt</label>
-            <textarea id="st-prompt" rows="4" placeholder="Mô tả cảnh bạn muốn tạo..."></textarea>
+            <textarea id="st-prompt" rows="4" placeholder="Mô tả cảnh bạn muốn tạo..." oninput="syncStudioTriggerPills()"></textarea>
             <div id="st-triggers" class="st-triggers"></div>
           </div>
 
@@ -4996,8 +5001,20 @@
 
       const words = Array.from(new Set(state.studioLoras.flatMap((l) => l.trigger_words || []).filter(Boolean)));
       trigBox.innerHTML = words.map((w) =>
-        `<button class="st-trigger-pill" type="button" title="Chèn từ khoá vào Prompt" onclick="insertTriggerWord('${esc(w)}')">+ ${esc(w)}</button>`
+        `<button class="st-trigger-pill" type="button" data-trigger="${esc(w)}" title="Chèn từ khoá vào Prompt" onclick="insertTriggerWord('${esc(w)}')">+ ${esc(w)}</button>`
       ).join("");
+      syncStudioTriggerPills();
+    }
+
+    function syncStudioTriggerPills() {
+      const promptLow = ($("st-prompt")?.value || "").toLowerCase();
+      document.querySelectorAll("#st-triggers .st-trigger-pill").forEach((btn) => {
+        const word = btn.dataset.trigger || "";
+        const present = !!word && promptLow.includes(word.toLowerCase());
+        btn.classList.toggle("active", present);
+        btn.textContent = (present ? "✓ " : "+ ") + word;
+        btn.title = present ? "Đã có trong Prompt" : "Chèn từ khoá vào Prompt";
+      });
     }
 
     function insertTriggerWord(word) {
@@ -5005,6 +5022,7 @@
       const cur = ta.value.trim();
       if (!cur) ta.value = word + ", ";
       else if (!cur.toLowerCase().includes(word.toLowerCase())) ta.value = `${word}, ${cur}`;
+      syncStudioTriggerPills();
       ta.focus();
     }
 
