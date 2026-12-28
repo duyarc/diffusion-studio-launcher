@@ -509,6 +509,7 @@
         </h2>
 
         <div id="fallback-banner" class="fallback-banner"></div>
+        <div id="pod-error-banner" class="fallback-banner" style="display:none;border-color:rgba(255,92,108,0.5);background:rgba(255,92,108,0.12);color:#ffc2c8;"></div>
 
         <div id="available-gpus-panel" class="avail-panel">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
@@ -703,17 +704,25 @@
       $("cloud-select").value = h.default_cloud || "COMMUNITY";
     }
 
+    function renderGpuOptions() {
+      const sel = $("gpu-select");
+      const prev = sel.value || state.health?.default_gpu || "";
+      const cloud = $("cloud-select").value || "COMMUNITY";
+      sel.innerHTML = Object.entries(state.gpus).map(([gpu, r]) => {
+        const rate = r[cloud] ?? r.COMMUNITY ?? r.SECURE ?? "";
+        const priceLabel = rate !== "" ? ` ($${rate}/h)` : "";
+        return `<option value="${esc(gpu)}">${esc(gpu)}${priceLabel}</option>`;
+      }).join("");
+      if (prev && state.gpus[prev]) {
+        sel.value = prev;
+      }
+      updateLaunchButtonLabel();
+    }
+
     async function loadGpus() {
       const data = await api("/api/pods/gpus");
       state.gpus = data.gpus || {};
-      const sel = $("gpu-select");
-      sel.innerHTML = Object.entries(state.gpus).map(([gpu, r]) =>
-        `<option value="${esc(gpu)}">${esc(gpu)} ($${r.COMMUNITY}/h)</option>`
-      ).join("");
-      if (state.health?.default_gpu && state.gpus[state.health.default_gpu]) {
-        sel.value = state.health.default_gpu;
-      }
-      updateLaunchButtonLabel();
+      renderGpuOptions();
     }
 
     function updateLaunchButtonLabel() {
@@ -1098,6 +1107,7 @@
       if (!live) {
         pill.style.display = "none";
         btn.style.display = "none";
+        $("pod-error-banner").style.display = "none";
         $("btn-hotload").disabled = true;
         $("btn-hotload-saved").disabled = true;
         $("btn-open-comfy").disabled = true;
@@ -1141,7 +1151,17 @@
         renderJobs(live.jobs || []);
         renderModels(live.models || []);
 
+        const errBanner = $("pod-error-banner");
+        if (live.error) {
+          errBanner.style.display = "block";
+          errBanner.textContent = live.error;
+        } else {
+          errBanner.style.display = "none";
+          errBanner.textContent = "";
+        }
+
         if (["terminated", "stopped"].includes(live.stage)) {
+          errBanner.style.display = "none";
           stopPolling();
           state.activePodId = null;
           updateHeaderActive(null);
@@ -1372,7 +1392,7 @@
     }
 
     $("gpu-select").addEventListener("change", updateLaunchButtonLabel);
-    $("cloud-select").addEventListener("change", updateLaunchButtonLabel);
+    $("cloud-select").addEventListener("change", renderGpuOptions);
 
     (async function init() {
       try {

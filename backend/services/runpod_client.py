@@ -8,7 +8,9 @@ from typing import Any
 import httpx
 
 GPU_HOURLY_RATES: dict[str, dict[str, float]] = {
+    "NVIDIA RTX A5000": {"COMMUNITY": 0.16, "SECURE": 0.27},
     "NVIDIA GeForce RTX 4090": {"COMMUNITY": 0.34, "SECURE": 0.89},
+    "NVIDIA A40": {"COMMUNITY": 0.39, "SECURE": 0.59},
     "NVIDIA RTX A6000": {"COMMUNITY": 0.49, "SECURE": 0.79},
     "NVIDIA L40S": {"COMMUNITY": 0.79, "SECURE": 1.14},
     "NVIDIA A100 80GB PCIe": {"COMMUNITY": 1.19, "SECURE": 1.64},
@@ -82,7 +84,9 @@ def is_gpu_unavailable_error(exc: RunPodError) -> bool:
 def _static_gpu_fallback(min_vram_gb: int) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     vram_map = {
+        "NVIDIA RTX A5000": 24,
         "NVIDIA GeForce RTX 4090": 24,
+        "NVIDIA A40": 48,
         "NVIDIA RTX A6000": 48,
         "NVIDIA L40S": 48,
         "NVIDIA A100 80GB PCIe": 80,

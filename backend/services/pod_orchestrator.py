@@ -526,6 +526,7 @@ def get_pod_live_status(
         }
 
     runpod_status: str | None = None
+    restart_count = 0
     error_msg: str | None = None
     client = runpod_client or (
         RunPodClient(settings.runpod_api_key, settings.runpod_api_base)
@@ -536,6 +537,7 @@ def get_pod_live_status(
         try:
             rp = client.get_pod(pod_id)
             runpod_status = str(rp.get("desiredStatus") or rp.get("status") or "").upper() or None
+            restart_count = int((rp.get("restarts") or {}).get("count") or 0)
         except Exception as exc:
             error_msg = str(exc)
 
@@ -607,6 +609,12 @@ def get_pod_live_status(
     else:
         stage = "ready"
 
+    if restart_count >= 2 and not comfy_ready and not error_msg:
+        error_msg = (
+            f"Container đang crash-loop ({restart_count} lần restart — node GPU có thể bị lỗi CUDA/driver). "
+            "Hãy Terminate và chọn GPU khác hoặc chuyển sang SECURE Cloud."
+        )
+
     cost_usd = _compute_cost_usd(session, now_dt=now_dt)
     updates: dict[str, Any] = {"estimated_cost_usd": cost_usd, "status": stage}
     if active_jobs > 0 or queue_running > 0 or queue_pending > 0:
@@ -629,6 +637,7 @@ def get_pod_live_status(
         "idle_seconds": idle_seconds,
         "gpu_info": gpu_info,
         "elapsed_seconds": elapsed_s,
+        "restart_count": restart_count,
         "jobs": jobs,
         "models": models,
         "error": error_msg,

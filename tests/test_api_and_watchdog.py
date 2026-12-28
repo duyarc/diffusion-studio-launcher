@@ -509,3 +509,56 @@ def test_fast_boot_injection_and_moss_path_migration(tmp_path: Path) -> None:
     assert len(without_k["items"]) == 3
     assert len(with_k["items"]) == 6
 
+
+def test_crash_loop_restart_count_surfaced_in_status(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    init_db(settings.db_path)
+
+    from backend.db import create_pod_session, utc_now_iso
+    from backend.services.pod_orchestrator import get_pod_live_status
+
+    now = utc_now_iso()
+    create_pod_session(
+        settings.db_path,
+        {
+            "pod_id": "crash-pod-1",
+            "name": "crash-test",
+            "gpu_id": "NVIDIA GeForce RTX 4090",
+            "cloud": "COMMUNITY",
+            "hourly_rate_usd": 0.34,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS Image",
+            "agent_token": "tok-c",
+            "comfy_url": "https://crash-pod-1-8188.proxy.runpod.net",
+            "agent_url": "https://crash-pod-1-8189.proxy.runpod.net",
+            "status": "starting_comfy",
+            "disk_gb": 45,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 15,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+
+    rp_client = RunPodClient(
+        api_key="rp_secret",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json={"id": "crash-pod-1", "status": "RUNNING", "restarts": {"count": 3}})
+        ),
+    )
+    agent_transport = httpx.MockTransport(
+        lambda req: httpx.Response(200, json={"ok": True, "comfy_ready": False, "active_jobs": 0})
+        if req.url.path == "/health"
+        else httpx.Response(200, json={"jobs": [], "models": []})
+    )
+    live = get_pod_live_status(
+        settings,
+        "crash-pod-1",
+        runpod_client=rp_client,
+        agent_transport=agent_transport,
+    )
+    assert live["restart_count"] == 3
+    assert live["error"] is not None
+    assert "crash-loop" in live["error"]
+    assert "SECURE" in live["error"]
+
