@@ -79,6 +79,24 @@ class ComfyClient:
             r_clip = http.get(f"{self.base_url}/object_info/CLIPLoader")
             r_vae = http.get(f"{self.base_url}/object_info/VAELoader")
             r_lora = http.get(f"{self.base_url}/object_info/LoraLoaderModelOnly")
+            supports_lora_bypass = False
+            supports_slg = False
+            try:
+                r_byp = http.get(f"{self.base_url}/object_info/LoraLoaderBypassModelOnly")
+                supports_lora_bypass = (
+                    r_byp.status_code == 200
+                    and "LoraLoaderBypassModelOnly" in (r_byp.json() or {})
+                )
+            except Exception:
+                pass
+            try:
+                r_slg = http.get(f"{self.base_url}/object_info/SkipLayerGuidanceDiTSimple")
+                supports_slg = (
+                    r_slg.status_code == 200
+                    and "SkipLayerGuidanceDiTSimple" in (r_slg.json() or {})
+                )
+            except Exception:
+                pass
 
         r_unet.raise_for_status()
         r_clip.raise_for_status()
@@ -109,6 +127,8 @@ class ComfyClient:
             "clip_name": clip_name,
             "vae_name": vae_name,
             "available_loras": available_loras,
+            "supports_lora_bypass": supports_lora_bypass,
+            "supports_slg": supports_slg,
         }
 
     def upload_image(
@@ -303,6 +323,9 @@ def build_moss_t2i_workflow(
     steps: int = 25,
     cfg: float = 2.5,
     seed: int | None = None,
+    use_lora_bypass: bool = False,
+    use_slg: bool = False,
+    sampler_name: str = "er_sde",
 ) -> dict[str, Any]:
     """Build ComfyUI API graph for MOSS-Image T2I (matching Comfy-Org template)."""
     use_seed = int(seed) if seed is not None else random.randint(1, 2**31 - 1)
@@ -323,6 +346,7 @@ def build_moss_t2i_workflow(
 
     model_ref: list[Any] = ["1", 0]
     next_id = 10
+    lora_node_type = "LoraLoaderBypassModelOnly" if use_lora_bypass else "LoraLoaderModelOnly"
     for item in loras or []:
         fname = str(item.get("filename") or "").strip()
         strength = float(item.get("strength", 0.9))
@@ -331,7 +355,7 @@ def build_moss_t2i_workflow(
         lid = str(next_id)
         next_id += 1
         wf[lid] = {
-            "class_type": "LoraLoaderModelOnly",
+            "class_type": lora_node_type,
             "inputs": {
                 "model": model_ref,
                 "lora_name": fname,
@@ -339,6 +363,19 @@ def build_moss_t2i_workflow(
             },
         }
         model_ref = [lid, 0]
+
+    if use_slg:
+        wf["19"] = {
+            "class_type": "SkipLayerGuidanceDiTSimple",
+            "inputs": {
+                "model": model_ref,
+                "double_layers": "",
+                "single_layers": "22",
+                "start_percent": 0.0,
+                "end_percent": 0.5,
+            },
+        }
+        model_ref = ["19", 0]
 
     wf["4"] = {
         "class_type": "CLIPTextEncode",
@@ -362,7 +399,7 @@ def build_moss_t2i_workflow(
             "seed": use_seed,
             "steps": int(steps),
             "cfg": float(cfg),
-            "sampler_name": "er_sde",
+            "sampler_name": sampler_name,
             "scheduler": "simple",
             "denoise": 1.0,
         },

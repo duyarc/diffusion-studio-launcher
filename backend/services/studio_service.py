@@ -260,6 +260,13 @@ def start_studio_generation(
             client = ComfyClient(comfy_url, transport=comfy_transport)
             if req.mode == "create":
                 models = client.detect_moss_models()
+                use_lora_bypass = bool(
+                    any(k in models["unet_name"].lower() for k in ("int8", "convrot", "fp8"))
+                    and models.get("supports_lora_bypass")
+                )
+                use_slg = bool(models.get("supports_slg"))
+                use_steps = int(req.steps) if req.steps is not None else (30 if use_slg else 25)
+                use_cfg = float(req.cfg) if req.cfg is not None else (4.0 if use_slg else 2.5)
                 active_loras: list[dict[str, Any]] = []
                 if req.loras:
                     with _STUDIO_LOCK:
@@ -289,9 +296,12 @@ def start_studio_generation(
                         loras=active_loras,
                         width=width,
                         height=height,
-                        steps=steps,
-                        cfg=cfg,
+                        steps=use_steps,
+                        cfg=use_cfg,
                         seed=use_seed,
+                        use_lora_bypass=use_lora_bypass,
+                        use_slg=use_slg,
+                        sampler_name=("res_multistep" if use_slg else "er_sde"),
                     )
                     try:
                         png_bytes = client.queue_and_fetch_image(wf)
@@ -309,8 +319,8 @@ def start_studio_generation(
                                 "loras": active_loras,
                                 "width": width,
                                 "height": height,
-                                "steps": steps,
-                                "cfg": cfg,
+                                "steps": use_steps,
+                                "cfg": use_cfg,
                                 "seed": use_seed,
                                 "source_image_id": None,
                             },

@@ -303,6 +303,36 @@ def test_build_moss_fizgig_config_and_scan(tmp_path: Path) -> None:
     assert r.loss == 0.4123
 
 
+def test_train_agent_fizgig_start_no_deadlock(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(train_agent, "TRAIN_WORKSPACE", tmp_path)
+    monkeypatch.setenv("POD_AGENT_TOKEN", "secret-tok")
+
+    called: list[str] = []
+
+    def _fake_pipeline(self: Any, payload: Any) -> None:
+        called.append(payload.job_id)
+
+    monkeypatch.setattr(train_agent._TrainRunner, "_run_fizgig_pipeline", _fake_pipeline)
+    client = TestClient(train_agent.app)
+    resp = client.post(
+        "/train/start",
+        headers={"Authorization": "Bearer secret-tok"},
+        json={
+            "job_id": "tr_fz1",
+            "run_name": "char_v4",
+            "engine": "fizgig",
+            "fizgig_config": {"steps_per_epoch": 21, "total_steps": 1491},
+            "total_steps": 1491,
+        },
+        timeout=5.0,
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "running"
+    assert body["engine"] == "fizgig"
+    assert body["job_id"] == "tr_fz1"
+
+
 def test_train_api_start_poll_sample_cache_and_publish_terminates_pod(tmp_path: Path) -> None:
     s = _settings(tmp_path)
     init_db(s.db_path)

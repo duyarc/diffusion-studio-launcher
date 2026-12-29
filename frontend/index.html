@@ -1945,8 +1945,8 @@
           <div class="field">
             <label for="tr-base-model">Model đích</label>
             <select id="tr-base-model">
-              <option value="OpenMOSS-Team/MOSS-Image-SFT">MOSS-Image SFT</option>
-              <option value="OpenMOSS-Team/MOSS-Image-Base">MOSS-Image Base</option>
+              <option value="OpenMOSS-Team/MOSS-Image-Base" selected>MOSS-Image Base (Khuyên dùng · Fizgig)</option>
+              <option value="OpenMOSS-Team/MOSS-Image-SFT">MOSS-Image SFT (không khuyên dùng)</option>
             </select>
           </div>
 
@@ -2132,11 +2132,11 @@
             <div class="grid-3">
               <div class="field">
                 <label for="st-steps">Steps</label>
-                <input id="st-steps" type="number" min="1" max="80" placeholder="25" />
+                <input id="st-steps" type="number" min="1" max="80" placeholder="30" />
               </div>
               <div class="field">
                 <label for="st-cfg">CFG</label>
-                <input id="st-cfg" type="number" step="0.5" min="0.5" max="15" placeholder="2.5" />
+                <input id="st-cfg" type="number" step="0.5" min="0.5" max="15" placeholder="4.0" />
               </div>
               <div class="field">
                 <label for="st-seed">Seed</label>
@@ -2535,6 +2535,7 @@
       currentTrainJobId: null,
       currentTrainJob: null,
       pendingAutoTrain: null,
+      startingTrain: null,
       trPollTimer: null,
       studioMode: "create",
       studioLoras: [],
@@ -5647,7 +5648,8 @@
         sel.innerHTML = state.trainJobs.map((j) =>
           `<option value="${esc(j.id)}">${esc(formatTrainJobOption(j))}</option>`
         ).join("");
-        if (!state.currentTrainJobId || !state.trainJobs.some((j) => j.id === state.currentTrainJobId)) {
+        const newestActive = ["running", "uploading"].includes(state.trainJobs[0]?.status);
+        if (newestActive || !state.currentTrainJobId || !state.trainJobs.some((j) => j.id === state.currentTrainJobId)) {
           state.currentTrainJobId = state.trainJobs[0].id;
         }
         sel.value = state.currentTrainJobId;
@@ -5697,14 +5699,17 @@
     function renderTrainView() {
       const job = state.currentTrainJob;
       const isRunning = job && ["uploading", "running"].includes(job.status);
-      const isWaiting = !isRunning && !!state.pendingAutoTrain;
+      const waitingMeta = !isRunning ? (state.startingTrain || state.pendingAutoTrain) : null;
+      const isWaiting = !!waitingMeta;
       const startBtn = $("btn-tr-start");
       const progBar = $("tr-prog-bar");
       const errBanner = $("tr-err-banner");
+      const logPre = $("tr-log-pre");
+      const box = $("tr-milestones");
 
       const menuWrap = $("tr-menu-wrap");
       if (menuWrap) {
-        if (job && !isRunning) {
+        if (job && !isRunning && !isWaiting) {
           menuWrap.style.display = "inline-flex";
         } else {
           menuWrap.style.display = "none";
@@ -5712,6 +5717,28 @@
         }
       }
 
+      if (isWaiting) {
+        const stagePct = { provisioning: 20, syncing_models: 55, starting_comfy: 85, ready: 98 };
+        const st = state.activePodStage || "provisioning";
+        const waitName = waitingMeta.lora_name || "phiên mới";
+        progBar.style.display = "block";
+        const labelTxt = state.startingTrain
+          ? `Đang gửi dataset & khởi chạy ${waitName}...`
+          : (st === "ready" ? `Đang gửi dataset & khởi chạy ${waitName}...` : `Đang chuẩn bị máy Train cho ${waitName}...`);
+        $("tr-prog-label").innerHTML = `${POD_MATRIX_SM_HTML}${esc(labelTxt)}`;
+        $("tr-prog-stats").textContent = `${state.startingTrain ? 95 : (stagePct[st] || 15)}%`;
+        $("tr-prog-fill").style.width = `${state.startingTrain ? 95 : (stagePct[st] || 15)}%`;
+        startBtn.textContent = state.startingTrain ? "Đang khởi chạy..." : "Dừng";
+        startBtn.disabled = !!state.startingTrain;
+        startBtn.className = "btn-danger-ghost btn-block";
+        errBanner.style.display = "none";
+        errBanner.textContent = "";
+        logPre.textContent = state.startingTrain ? "Đang tải dataset lên máy Train..." : "Đang khởi tạo máy Train...";
+        box.innerHTML = `<div class="empty">Đang khởi tạo phiên "${esc(waitName)}" — ảnh sample sẽ tự xuất hiện khi bắt đầu train.</div>`;
+        return;
+      }
+
+      startBtn.disabled = false;
       if (isRunning) {
         const pct = job.steps ? Math.min(100, Math.round((job.current_step / job.steps) * 100)) : 0;
         const lossTxt = job.loss != null ? ` · Loss ${Number(job.loss).toFixed(4)}` : "";
@@ -5727,15 +5754,6 @@
         $("tr-prog-stats").textContent = `${pct}%${lossTxt} · ${fmtDuration(job.elapsed_s)}`;
         $("tr-prog-fill").style.width = `${Math.max(4, pct)}%`;
         startBtn.textContent = "Dừng Train";
-        startBtn.className = "btn-danger-ghost btn-block";
-      } else if (isWaiting) {
-        const stagePct = { provisioning: 20, syncing_models: 55, starting_comfy: 85, ready: 98 };
-        const st = state.activePodStage || "provisioning";
-        progBar.style.display = "block";
-        $("tr-prog-label").innerHTML = `${POD_MATRIX_SM_HTML}${esc(st === "ready" ? "Đang gửi dataset & khởi chạy..." : "Đang chuẩn bị máy Train...")}`;
-        $("tr-prog-stats").textContent = `${stagePct[st] || 15}%`;
-        $("tr-prog-fill").style.width = `${stagePct[st] || 15}%`;
-        startBtn.textContent = "Dừng";
         startBtn.className = "btn-danger-ghost btn-block";
       } else if (job) {
         const pct = job.steps ? Math.min(100, Math.round((job.current_step / job.steps) * 100)) : 0;
@@ -5761,15 +5779,12 @@
         errBanner.textContent = "";
       }
 
-      const logPre = $("tr-log-pre");
       if (job?.logs_tail?.length) {
         logPre.textContent = job.logs_tail.join("\n");
         logPre.scrollTop = logPre.scrollHeight;
       } else {
         logPre.textContent = "Chưa có log.";
       }
-
-      const box = $("tr-milestones");
       if (!job) {
         box.innerHTML = `<div class="empty">Chọn bộ ảnh ở cột trái và bấm Bắt đầu Train.</div>`;
         return;
@@ -5887,11 +5902,14 @@
     }
 
     async function _triggerTrainStart(payload) {
+      state.startingTrain = { lora_name: payload.lora_name };
+      renderTrainView();
       try {
         const job = await api("/api/train/start", {
           method: "POST",
           body: JSON.stringify(payload),
         });
+        state.startingTrain = null;
         state.currentTrainJobId = job.id;
         state.currentTrainJob = job;
         renderTrainView();
@@ -5899,8 +5917,10 @@
         await loadTrainJobs();
         showToast("Đã bắt đầu train LoRA trên RunPod.");
       } catch (e) {
+        state.startingTrain = null;
+        state.currentTrainJobId = null;
+        await loadTrainJobs();
         showToast(e.message, true);
-        renderTrainView();
       }
     }
 
@@ -5952,8 +5972,8 @@
       $("st-prompt").placeholder = state.studioMode === "edit"
         ? "vd: đổi áo sang áo sơ mi trắng, giữ nguyên gương mặt và ánh sáng"
         : "Mô tả cảnh bạn muốn tạo...";
-      $("st-steps").placeholder = state.studioMode === "edit" ? "8" : "25";
-      $("st-cfg").placeholder = state.studioMode === "edit" ? "1.0" : "2.5";
+      $("st-steps").placeholder = state.studioMode === "edit" ? "8" : "30";
+      $("st-cfg").placeholder = state.studioMode === "edit" ? "1.0" : "4.0";
       renderStudioProgress();
     }
 

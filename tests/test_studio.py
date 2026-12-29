@@ -66,6 +66,30 @@ def test_build_moss_t2i_workflow_with_loras() -> None:
     assert wf["9"]["inputs"]["filename_prefix"] == "studio_gen"
 
 
+def test_build_moss_t2i_workflow_with_bypass_and_slg() -> None:
+    wf = build_moss_t2i_workflow(
+        unet_name="snofsMossV1_1a_SFT_int8_convrot.safetensors",
+        clip_name="qwen3.5_9b_w4a8_gptq.safetensors",
+        vae_name="flux2-vae.safetensors",
+        prompt="trieudang, close-up portrait",
+        loras=[{"filename": "trieudang_v4.safetensors", "strength": 0.9}],
+        steps=30,
+        cfg=4.0,
+        seed=7,
+        use_lora_bypass=True,
+        use_slg=True,
+        sampler_name="res_multistep",
+    )
+    assert wf["10"]["class_type"] == "LoraLoaderBypassModelOnly"
+    assert wf["19"]["class_type"] == "SkipLayerGuidanceDiTSimple"
+    assert wf["19"]["inputs"]["model"] == ["10", 0]
+    assert wf["19"]["inputs"]["single_layers"] == "22"
+    assert wf["19"]["inputs"]["start_percent"] == 0.0
+    assert wf["19"]["inputs"]["end_percent"] == 0.5
+    assert wf["7"]["inputs"]["model"] == ["19", 0]
+    assert wf["7"]["inputs"]["sampler_name"] == "res_multistep"
+
+
 def test_build_flux2_edit_workflow_unmasked_and_masked() -> None:
     wf_plain = build_flux2_edit_workflow(
         unet_name="flux-2-klein-9b-fp8.safetensors",

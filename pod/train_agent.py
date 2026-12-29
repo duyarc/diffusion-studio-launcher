@@ -185,7 +185,7 @@ def scan_samples(output_run_dir: Path, steps_per_epoch: int = 0) -> list[dict[st
 
 class _TrainRunner:
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.proc: subprocess.Popen[str] | None = None
         self.job_id: str | None = None
         self.run_name: str | None = None
@@ -522,42 +522,46 @@ class _TrainRunner:
             self.logs.clear()
             self.last_activity_ts = time.monotonic()
             self.proc = None
+            fizgig_thread: threading.Thread | None = None
+            proc: subprocess.Popen[str] | None = None
 
             if use_fizgig:
-                t = threading.Thread(
+                fizgig_thread = threading.Thread(
                     target=self._run_fizgig_pipeline,
                     args=(payload,),
                     daemon=True,
                     name="fizgig-watch",
                 )
-                t.start()
-                return self.snapshot()
+            else:
+                cfg_path = cfg_dir / f"{payload.job_id}.yaml"
+                cfg_path.write_text(payload.config_yaml, encoding="utf-8")
 
-            cfg_path = cfg_dir / f"{payload.job_id}.yaml"
-            cfg_path.write_text(payload.config_yaml, encoding="utf-8")
+                env = os.environ.copy()
+                env["PYTHONUNBUFFERED"] = "1"
+                env["HF_XET_HIGH_PERFORMANCE"] = "1"
+                env.setdefault("HF_HOME", "/tmp/hf_cache")
 
-            env = os.environ.copy()
-            env["PYTHONUNBUFFERED"] = "1"
-            env["HF_XET_HIGH_PERFORMANCE"] = "1"
-            env.setdefault("HF_HOME", "/tmp/hf_cache")
+                run_script = AITK_DIR / "run.py"
+                if not run_script.exists():
+                    self.status = "failed"
+                    self.error = f"ai-toolkit run.py not found at {run_script}"
+                    self.finished_ts = time.time()
+                    raise HTTPException(status_code=500, detail=self.error)
 
-            run_script = AITK_DIR / "run.py"
-            if not run_script.exists():
-                self.status = "failed"
-                self.error = f"ai-toolkit run.py not found at {run_script}"
-                self.finished_ts = time.time()
-                raise HTTPException(status_code=500, detail=self.error)
+                proc = subprocess.Popen(
+                    [sys.executable, str(run_script), str(cfg_path)],
+                    cwd=str(AITK_DIR),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    env=env,
+                )
+                self.proc = proc
 
-            proc = subprocess.Popen(
-                [sys.executable, str(run_script), str(cfg_path)],
-                cwd=str(AITK_DIR),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                env=env,
-            )
-            self.proc = proc
+        if fizgig_thread is not None:
+            fizgig_thread.start()
+            return self.snapshot()
 
         t = threading.Thread(target=self._watch_proc, args=(proc,), daemon=True, name="aitk-watch")
         t.start()
