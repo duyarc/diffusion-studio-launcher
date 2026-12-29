@@ -1168,6 +1168,78 @@
       gap: 4px;
       flex-wrap: wrap;
     }
+    .ds-filter-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border-soft);
+      background: var(--surface-tint);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .ds-filter-info {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .ds-filter-acts {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .ds-target-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-sub);
+      color: var(--muted);
+    }
+    .ds-target-badge.ok {
+      border-color: var(--ok-border);
+      background: var(--ok-bg);
+      color: var(--ok-ink);
+    }
+    .ds-target-badge.warn {
+      border-color: var(--warn-border);
+      background: var(--warn-bg);
+      color: var(--warn-ink);
+    }
+    .ds-balance-card {
+      margin-bottom: 12px;
+      padding: 9px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-sub);
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .ds-balance-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ds-balance-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px 6px;
+      padding-top: 4px;
+      border-top: 1px solid var(--border-soft);
+      font-size: 11px;
+    }
     .ds-filter-pill {
       padding: 3px 9px;
       font-size: 11.5px;
@@ -1802,7 +1874,7 @@
           </div>
           <div id="ds-triage-status" class="dim" style="font-size:11.5px;min-height:16px;margin-bottom:6px;"></div>
 
-          <div id="ds-triage-summary" class="triage-summary" style="display:none;"></div>
+          <div id="ds-balance-card" class="ds-balance-card" style="display:none;"></div>
 
           <div class="field">
             <label for="ds-trigger">Từ khoá nhân vật <i class="tip" tabindex="0" data-tip="Gắn vào đầu mọi file .txt caption để train LoRA MOSS.">i</i></label>
@@ -1826,64 +1898,28 @@
               <option value="anime boy"></option>
             </datalist>
           </div>
-
-          <div class="field">
-            <label>Gói góc chụp</label>
-            <div class="radio-group">
-              <label class="radio-row"><input type="radio" name="ds-pack" value="balanced_18" checked onchange="onPackChange()" /> <span>Cân bằng · 18 ảnh</span></label>
-              <label class="radio-row"><input type="radio" name="ds-pack" value="portrait_10" onchange="onPackChange()" /> <span>Cận mặt + Bán thân · 10 ảnh</span></label>
-              <label class="radio-row"><input type="radio" name="ds-pack" value="custom" onchange="onPackChange()" /> <span>Tự nhập prompt</span></label>
-            </div>
-            <textarea id="ds-custom-prompts" rows="3" style="display:none;margin-top:8px;" placeholder="Mỗi dòng 1 cảnh (vd: white shirt in sunlit cafe)"></textarea>
-          </div>
-
-          <details class="adv">
-            <summary>Nâng cao</summary>
-            <div class="grid-2">
-              <div class="field">
-                <label for="ds-steps">Steps <i class="tip" tabindex="0" data-tip="FLUX.2 Klein 9B distilled dùng tốt ở 4–8 steps. Bản base dùng 16–20.">i</i></label>
-                <input id="ds-steps" type="number" min="4" max="40" value="8" />
-              </div>
-              <div class="field">
-                <label for="ds-cfg">CFG</label>
-                <input id="ds-cfg" type="number" step="0.5" min="1" max="10" value="1.0" />
-              </div>
-            </div>
-          </details>
-
-          <button id="btn-ds-gen" class="btn-primary btn-block" onclick="startOrCancelDatasetGen()">Sinh bộ ảnh</button>
         </div>
 
         <!-- Right Main Workspace -->
         <div class="panel ds-main">
           <div class="panel-head">
-            <span class="panel-title">Bộ Dataset <span id="ds-sel-count" class="dim" style="font-weight:400;"></span></span>
+            <span class="panel-title">Bộ ảnh <span id="ds-sel-count" class="dim" style="font-weight:400;"></span></span>
             <div class="ds-filters">
               <button class="ds-filter-pill active" data-f="all" onclick="setDsFilter('all')">Tất cả</button>
-              <button class="ds-filter-pill" data-f="source" onclick="setDsFilter('source')">Gốc</button>
-              <button class="ds-filter-pill" data-f="generated" onclick="setDsFilter('generated')">Sinh thêm</button>
+              <button class="ds-filter-pill" data-f="closeup" onclick="setDsFilter('closeup')">Cận mặt</button>
+              <button class="ds-filter-pill" data-f="medium" onclick="setDsFilter('medium')">Bán thân</button>
+              <button class="ds-filter-pill" data-f="full" onclick="setDsFilter('full')">Toàn thân</button>
+              <button class="ds-filter-pill" data-f="front" onclick="setDsFilter('front')">Chính diện</button>
+              <button class="ds-filter-pill" data-f="three_quarter" onclick="setDsFilter('three_quarter')">3/4</button>
+              <button class="ds-filter-pill" data-f="profile" onclick="setDsFilter('profile')">Nghiêng</button>
               <button id="ds-filter-flag" class="ds-filter-pill" data-f="flagged" style="display:none;" onclick="setDsFilter('flagged')">Ngoại lệ</button>
             </div>
           </div>
 
-          <div id="ds-gen-bar" class="ds-prog">
-            <div style="display:flex;justify-content:space-between;font-size:12px;">
-              <span id="ds-gen-label">Đang sinh...</span>
-              <span id="ds-gen-count" class="mono muted">0/0</span>
-            </div>
-            <div class="ds-prog-track"><div id="ds-gen-fill" class="ds-prog-fill"></div></div>
-          </div>
-
-          <div id="ds-anchors-wrap" class="ds-anchors-wrap">
-            <div style="font-size:11.5px;color:var(--muted);">
-              Ảnh mẫu (Anchor) <span id="ds-anchor-count" class="mono">0/3</span>
-              <i class="tip" tabindex="0" data-tip="Tối ưu 2–3 ảnh rõ mặt (chính diện + 3/4 + bán thân/toàn thân). Bấm ★ trên từng ảnh để đổi.">i</i>
-            </div>
-            <div id="ds-anchors" class="ds-anchors"></div>
-          </div>
+          <div id="ds-filter-bar" class="ds-filter-bar" style="display:none;"></div>
 
           <div id="ds-grid" class="ds-grid">
-            <div class="empty" style="grid-column:1/-1;">Thả ảnh gốc ở cột trái để tự lọc và chọn Anchor.</div>
+            <div class="empty" style="grid-column:1/-1;">Thả 15–30 ảnh gốc rõ mặt ở cột trái để tự phân loại theo góc &amp; cỡ cảnh.</div>
           </div>
 
           <div class="ds-bottom">
@@ -3654,15 +3690,44 @@
       }
     }
 
-    function onPackChange() {
-      const val = document.querySelector('input[name="ds-pack"]:checked')?.value || "balanced_18";
-      $("ds-custom-prompts").style.display = val === "custom" ? "block" : "none";
-    }
+    const DS_FILTER_META = {
+      all: { label: "Tất cả", min: 15, max: 30, hint: "Tỷ lệ vàng: ~55% Cận mặt · ~30% Bán thân · ~15% Toàn thân", match: () => true },
+      closeup: { label: "Cận mặt", min: 8, max: 14, hint: "Khóa nét mắt, mũi, môi — ưu tiên nhiều góc & ánh sáng", match: (i) => i.shot_type === "closeup" },
+      medium: { label: "Bán thân", min: 5, max: 8, hint: "Dạy tỷ lệ cổ, vai và dáng người tự nhiên", match: (i) => i.shot_type === "medium" },
+      full: { label: "Toàn thân", min: 2, max: 4, hint: "Giữ vóc dáng — ảnh dư nên cắt cận mặt bằng ✂ hoặc ⋯", match: (i) => i.shot_type === "full" },
+      front: { label: "Chính diện", min: 8, max: 12, hint: "Nhìn thẳng — tránh lặp cùng bối cảnh/trang phục", match: (i) => i.angle_tag === "front" },
+      three_quarter: { label: "3/4", min: 8, max: 12, hint: "Góc xoay tự nhiên — quan trọng nhất để giữ mặt 3D", match: (i) => i.angle_tag === "three_quarter" },
+      profile: { label: "Nghiêng", min: 2, max: 4, hint: "Giữ sống mũi & đường hàm khi xoay ngang", match: (i) => i.angle_tag === "profile" },
+      flagged: { label: "Ngoại lệ", min: 0, max: 0, hint: "Ảnh mờ hoặc nhỏ — nên bỏ chọn hoặc cắt lại", match: (i) => (i.flags || []).length > 0 },
+    };
+
+    function onPackChange() {}
 
     function setDsFilter(f) {
-      state.dsFilter = f;
-      document.querySelectorAll(".ds-filter-pill").forEach((b) => b.classList.toggle("active", b.dataset.f === f));
+      state.dsFilter = DS_FILTER_META[f] ? f : "all";
+      document.querySelectorAll(".ds-filter-pill").forEach((b) => b.classList.toggle("active", b.dataset.f === state.dsFilter));
       renderDatasetGrid();
+    }
+
+    async function bulkSetTabSelected(selected) {
+      const dsId = state.currentDatasetId;
+      if (!dsId) return;
+      const meta = DS_FILTER_META[state.dsFilter] || DS_FILTER_META.all;
+      const targets = state.datasetImages.filter((im) => meta.match(im) && Boolean(im.is_selected) !== Boolean(selected));
+      if (!targets.length) return;
+      try {
+        await Promise.all(targets.map((im) =>
+          api(`/api/datasets/${encodeURIComponent(dsId)}/images/${im.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ is_selected: Boolean(selected) }),
+          })
+        ));
+        targets.forEach((im) => { im.is_selected = Boolean(selected); });
+        renderDatasetView();
+        showToast(`${selected ? "Đã chọn" : "Đã bỏ chọn"} ${targets.length} ảnh ở tab "${meta.label}".`);
+      } catch (e) {
+        showToast(e.message, true);
+      }
     }
 
     async function loadDatasets() {
@@ -3814,140 +3879,126 @@
       $("btn-ds-export").disabled = !ds || !state.datasetImages.some((im) => im.is_selected);
       renderAutoCaptionButton();
 
-      // Triage summary from source images
-      const sources = state.datasetImages.filter((im) => im.kind === "source");
-      const sumBox = $("ds-triage-summary");
-      if (sources.length) {
-        const front = sources.filter((i) => i.angle_tag === "front").length;
-        const tq = sources.filter((i) => i.angle_tag === "three_quarter").length;
-        const prof = sources.filter((i) => i.angle_tag === "profile").length;
-        const full = sources.filter((i) => i.shot_type === "full").length;
-        const errN = sources.filter((i) => (i.flags || []).length > 0).length;
-        sumBox.style.display = "grid";
-        sumBox.innerHTML = `
-          <span>Chính diện: <strong>${front}</strong></span>
-          <span>3/4: <strong>${tq}</strong></span>
-          <span>Nghiêng: <strong>${prof}</strong></span>
-          <span>Toàn thân: <strong>${full}</strong></span>
-          ${errN ? `<span class="err-stat" style="grid-column:1/-1;">Cần xem lại: <strong>${errN}</strong></span>` : ""}
-        `;
-      } else {
-        sumBox.style.display = "none";
+      // Compact sidebar readiness balance
+      const balBox = $("ds-balance-card");
+      if (balBox) {
+        if (state.datasetImages.length) {
+          const selImgs = state.datasetImages.filter((i) => i.is_selected);
+          const selTot = selImgs.length;
+          const cuSel = selImgs.filter((i) => i.shot_type === "closeup").length;
+          const mdSel = selImgs.filter((i) => i.shot_type === "medium").length;
+          const flSel = selImgs.filter((i) => i.shot_type === "full").length;
+          const errN = state.datasetImages.filter((i) => (i.flags || []).length > 0).length;
+          const totCls = selTot >= 15 && selTot <= 30 ? "ok" : (selTot > 30 ? "warn" : "");
+          const totBadge = selTot >= 15 && selTot <= 30
+            ? "✓ Đạt chuẩn"
+            : (selTot > 30 ? `Dư ${selTot - 30}` : `Chọn thêm ${15 - selTot}`);
+          balBox.style.display = "flex";
+          balBox.innerHTML = `
+            <div class="ds-balance-row">
+              <span>Đã chọn: <strong class="mono">${selTot}</strong> / 15–30</span>
+              <span class="ds-target-badge ${totCls}">${totBadge}</span>
+            </div>
+            <div class="ds-balance-grid">
+              <span>Cận mặt: <strong>${cuSel}</strong>/8–14</span>
+              <span>Bán thân: <strong>${mdSel}</strong>/5–8</span>
+              <span>Toàn thân: <strong>${flSel}</strong>/2–4</span>
+            </div>
+            ${errN ? `<div style="color:var(--danger-ink);font-size:11px;">Cần xem lại (mờ/nhỏ): <strong>${errN}</strong></div>` : ""}
+          `;
+        } else {
+          balBox.style.display = "none";
+        }
       }
-
-      // Generation progress bar & smart 1-click CTA
-      const job = state.datasetJob;
-      const running = job && ["running", "cancelling"].includes(job.status);
-      const regenRunning = !!(state.regenJob && state.regenJob.datasetId === state.currentDatasetId);
-      const waitingPod = !running && !regenRunning && (!!state.pendingAutoGen || !!state.pendingRegen);
-      const genBtn = $("btn-ds-gen");
-      const genBar = $("ds-gen-bar");
-
-      if (running) {
-        genBar.style.display = "block";
-        genBtn.disabled = false;
-        genBtn.textContent = "Dừng";
-        genBtn.className = "btn-danger-ghost btn-block";
-        const pct = job.total ? Math.round((job.completed / job.total) * 100) : 0;
-        $("ds-gen-label").textContent = job.current_label || "Đang sinh ảnh...";
-        $("ds-gen-count").textContent = `${job.completed}/${job.total}`;
-        $("ds-gen-fill").style.width = `${pct}%`;
-      } else if (regenRunning) {
-        const elapsedSec = Math.max(0, Math.floor((Date.now() - state.regenJob.startedAt) / 1000));
-        const pct = Math.min(94, Math.round(10 + 84 * (1 - Math.exp(-elapsedSec / 14))));
-        genBar.style.display = "block";
-        genBtn.className = "btn-primary btn-block";
-        genBtn.textContent = "Sinh bộ ảnh";
-        genBtn.disabled = true;
-        $("ds-gen-label").textContent = `Đang tạo lại: ${state.regenJob.label}...`;
-        $("ds-gen-count").textContent = `${elapsedSec}s · ${pct}%`;
-        $("ds-gen-fill").style.width = `${pct}%`;
-      } else if (waitingPod) {
-        const stagePct = { provisioning: 20, syncing_models: 55, starting_comfy: 85, ready: 98 };
-        const stageText = {
-          provisioning: "Đang chuẩn bị máy...",
-          syncing_models: "Đang tải model...",
-          starting_comfy: "Đang khởi động trình sinh ảnh...",
-          ready: state.pendingRegen ? `Đang tạo lại: ${state.pendingRegen.label}...` : "Đang bắt đầu sinh ảnh...",
-        };
-        const st = state.activePodStage || "provisioning";
-        genBar.style.display = "block";
-        genBtn.disabled = false;
-        genBtn.textContent = "Dừng";
-        genBtn.className = "btn-danger-ghost btn-block";
-        $("ds-gen-label").innerHTML = `${POD_MATRIX_SM_HTML}${esc(stageText[st] || "Đang chuẩn bị máy...")}`;
-        $("ds-gen-count").textContent = `${stagePct[st] || 15}%`;
-        $("ds-gen-fill").style.width = `${stagePct[st] || 15}%`;
-      } else {
-        genBar.style.display = "none";
-        genBtn.disabled = false;
-        genBtn.className = "btn-primary btn-block";
-        genBtn.textContent = "Sinh bộ ảnh";
-      }
-
-      // Anchor strip
-      const anchors = state.datasetImages.filter((im) => im.is_anchor);
-      $("ds-anchors-wrap").style.display = state.datasetImages.length ? "block" : "none";
-      $("ds-anchor-count").textContent = `${anchors.length}/3`;
-      $("ds-anchors").innerHTML = anchors.length
-        ? anchors.map((a) => `
-            <div class="ds-anchor-chip" title="${esc(a.shot_label)}" onclick="focusDatasetImage(${a.id})">
-              <img src="${esc(dsImgSrc(a))}" alt="${esc(a.shot_label)}" />
-              <button class="ds-anchor-rm" aria-label="Bỏ Anchor" onclick="event.stopPropagation();toggleImageAnchor(${a.id})">×</button>
-            </div>`).join("")
-        : `<span class="dim" style="font-size:12px;">Bấm ★ trên ảnh gốc để chọn làm mẫu.</span>`;
 
       renderDatasetGrid();
       syncCaptionBar();
     }
 
     function renderDatasetGrid() {
-      const selCount = state.datasetImages.filter((im) => im.is_selected).length;
-      const flagCount = state.datasetImages.filter((im) => (im.flags || []).length > 0).length;
-      $("ds-sel-count").textContent = state.datasetImages.length ? `· ${selCount}/${state.datasetImages.length}` : "";
-      const flagBtn = $("ds-filter-flag");
-      if (flagCount > 0) {
-        flagBtn.style.display = "inline-flex";
-        flagBtn.textContent = `Ngoại lệ · ${flagCount}`;
-      } else {
-        flagBtn.style.display = "none";
-        if (state.dsFilter === "flagged") state.dsFilter = "all";
+      const all = state.datasetImages;
+      const selCount = all.filter((im) => im.is_selected).length;
+      const flagCount = all.filter((im) => (im.flags || []).length > 0).length;
+      $("ds-sel-count").textContent = all.length ? `· ${selCount}/${all.length}` : "";
+
+      if (!DS_FILTER_META[state.dsFilter] || (state.dsFilter === "flagged" && flagCount === 0)) {
+        state.dsFilter = "all";
       }
 
-      let list = state.datasetImages;
-      if (state.dsFilter === "source") list = list.filter((i) => i.kind === "source");
-      else if (state.dsFilter === "generated") list = list.filter((i) => i.kind === "generated");
-      else if (state.dsFilter === "flagged") list = list.filter((i) => (i.flags || []).length > 0);
+      document.querySelectorAll(".ds-filter-pill").forEach((b) => {
+        const key = b.dataset.f;
+        const meta = DS_FILTER_META[key];
+        if (!meta) return;
+        const grp = all.filter((i) => meta.match(i));
+        const grpSel = grp.filter((i) => i.is_selected).length;
+        if (key === "flagged") {
+          b.style.display = grp.length > 0 ? "inline-flex" : "none";
+        }
+        b.classList.toggle("active", key === state.dsFilter);
+        b.textContent = grp.length ? `${meta.label} · ${grpSel}/${grp.length}` : meta.label;
+      });
+
+      const activeMeta = DS_FILTER_META[state.dsFilter] || DS_FILTER_META.all;
+      const list = all.filter((i) => activeMeta.match(i));
+      const activeSel = list.filter((i) => i.is_selected).length;
+
+      const bar = $("ds-filter-bar");
+      if (bar) {
+        if (!all.length) {
+          bar.style.display = "none";
+        } else {
+          let badgeHtml = "";
+          if (state.dsFilter === "flagged") {
+            badgeHtml = `<span class="ds-target-badge warn">${activeSel ? `${activeSel} đang chọn` : "Đã bỏ chọn hết"}</span>`;
+          } else {
+            const { min, max } = activeMeta;
+            let cls = "", txt = `Đề xuất ${min}–${max}`;
+            if (activeSel >= min && activeSel <= max) {
+              cls = "ok";
+              txt = `✓ Đạt chuẩn (${min}–${max})`;
+            } else if (activeSel > max) {
+              cls = "warn";
+              txt = `Dư ${activeSel - max} · Đề xuất ${min}–${max}`;
+            } else {
+              txt = `Nên thêm (${min}–${max})`;
+            }
+            badgeHtml = `<span class="ds-target-badge ${cls}">${txt}</span>`;
+          }
+          const anyUnselected = list.some((i) => !i.is_selected);
+          const anySelected = list.some((i) => i.is_selected);
+          bar.style.display = "flex";
+          bar.innerHTML = `
+            <div class="ds-filter-info">
+              <span><strong>${esc(activeMeta.label)}</strong>: <span class="mono">${activeSel}/${list.length}</span></span>
+              ${badgeHtml}
+              <span class="dim">${esc(activeMeta.hint)}</span>
+            </div>
+            <div class="ds-filter-acts">
+              <button class="btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;"${anyUnselected ? "" : " disabled"} onclick="bulkSetTabSelected(true)">Chọn hết tab</button>
+              <button class="btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;"${anySelected ? "" : " disabled"} onclick="bulkSetTabSelected(false)">Bỏ chọn tab</button>
+            </div>
+          `;
+        }
+      }
 
       const grid = $("ds-grid");
       if (!list.length) {
-        grid.innerHTML = `<div class="empty" style="grid-column:1/-1;">${state.datasetImages.length ? "Không có ảnh khớp bộ lọc." : "Thả ảnh gốc ở cột trái để tự lọc và chọn Anchor."}</div>`;
+        grid.innerHTML = `<div class="empty" style="grid-column:1/-1;">${all.length ? "Không có ảnh thuộc nhóm này." : "Thả 15–30 ảnh gốc rõ mặt ở cột trái để tự phân loại theo góc & cỡ cảnh."}</div>`;
         return;
       }
-      const activeRegenId = (state.regenJob?.datasetId === state.currentDatasetId ? state.regenJob.imageId : null)
-        ?? (state.pendingRegen?.datasetId === state.currentDatasetId ? state.pendingRegen.imageId : null);
       grid.innerHTML = list.map((im) => {
-        const isRegen = im.id === activeRegenId;
         const cls = ["ds-card"];
         if (im.id === state.focusedImageId) cls.push("focused");
         if (!im.is_selected) cls.push("dropped");
-        if (isRegen) cls.push("regenerating");
         const flagHtml = (im.flags || []).length
           ? `<span class="ds-card-flag">! ${esc(FLAG_LABELS[im.flags[0]] || im.flags[0])}</span>`
           : "";
-        const label = im.shot_label || ANGLE_LABELS[im.angle_tag] || SHOT_LABELS[im.shot_type] || im.kind;
-        const loadingHtml = isRegen
-          ? `<div class="ds-card-loading"><span class="ds-spinner"></span><span>${state.pendingRegen && !state.regenJob ? "Đang bật máy..." : "Đang tạo lại..."}</span></div>`
-          : "";
+        const label = [SHOT_LABELS[im.shot_type], ANGLE_LABELS[im.angle_tag]].filter(Boolean).join(" · ") || im.shot_label || "Ảnh gốc";
         return `
           <div class="${cls.join(" ")}" onclick="focusDatasetImage(${im.id})" ondblclick="openLightbox('${esc(dsImgSrc(im))}')">
             <img src="${esc(dsImgSrc(im))}" alt="${esc(label)}" loading="lazy" />
-            ${loadingHtml}
-            ${im.is_anchor ? `<span class="ds-card-anchor-dot">★</span>` : ""}
             <div class="ds-card-acts">
               <button class="ds-act-btn ${im.is_selected ? "ok" : ""}" title="${im.is_selected ? "Bỏ chọn" : "Giữ ảnh"}" onclick="event.stopPropagation();toggleImageSelected(${im.id})">✓</button>
-              <button class="ds-act-btn ${im.is_anchor ? "on" : ""}" title="Đặt/bỏ Anchor" onclick="event.stopPropagation();toggleImageAnchor(${im.id})">★</button>
-              ${im.kind === "generated" ? `<button class="ds-act-btn" title="Tạo lại"${isRegen ? " disabled" : ""} onclick="event.stopPropagation();regenerateDatasetImageItem(${im.id})">↻</button>` : ""}
               <button class="ds-act-btn" title="Cắt ảnh" onclick="event.stopPropagation();openCropModal(${im.id})">✂</button>
               <button class="ds-act-btn del" title="Xóa ảnh" onclick="event.stopPropagation();deleteDatasetImageItem(${im.id})">×</button>
             </div>
@@ -4987,61 +5038,7 @@
     }
 
     async function startOrCancelDatasetGen() {
-      if (!state.currentDatasetId) return showToast("Tạo hoặc chọn dataset trước.", true);
-      const running = state.datasetJob && ["running", "cancelling"].includes(state.datasetJob.status);
-      if (running) {
-        await api(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}/generate/cancel`, { method: "POST" });
-        showToast("Đang dừng sinh ảnh...");
-        return;
-      }
-      if (state.pendingAutoGen) {
-        state.pendingAutoGen = null;
-        renderDatasetView();
-        showToast("Đã huỷ chờ tự động sinh ảnh (Pod vẫn đang chạy nếu bạn muốn dùng tiếp).");
-        return;
-      }
-      if (state.pendingRegen) {
-        state.pendingRegen = null;
-        renderDatasetView();
-        showToast("Đã huỷ chờ tạo lại ảnh.");
-        return;
-      }
-      const hasAnchor = state.datasetImages.some((im) => im.is_anchor);
-      if (!hasAnchor) {
-        return showToast("Cần chọn ít nhất 1 ảnh gốc làm Anchor (bấm ★ trên ảnh).", true);
-      }
-      const pack = document.querySelector('input[name="ds-pack"]:checked')?.value || "balanced_18";
-      const customPrompts = pack === "custom"
-        ? $("ds-custom-prompts").value.split("\n").map((s) => s.trim()).filter(Boolean)
-        : [];
-      if (pack === "custom" && !customPrompts.length) {
-        return showToast("Nhập ít nhất 1 dòng prompt.", true);
-      }
-      const payload = {
-        pack_id: pack === "custom" ? "balanced_18" : pack,
-        custom_prompts: customPrompts,
-        pod_id: state.activePodId || null,
-        steps: Number($("ds-steps").value || 8),
-        cfg: Number($("ds-cfg").value || 1.0),
-      };
-
-      if (!state.activePodId) {
-        state.pendingAutoGen = { datasetId: state.currentDatasetId, payload };
-        renderDatasetView();
-        const sess = await launchTemplate("tpl-dataset-klein9b", null, { stayOnTab: true, openDrawer: false });
-        if (!sess) {
-          state.pendingAutoGen = null;
-          renderDatasetView();
-        }
-        return;
-      }
-      if (state.activePodStage !== "ready") {
-        state.pendingAutoGen = { datasetId: state.currentDatasetId, payload };
-        renderDatasetView();
-        showToast("Sẽ tự động sinh bộ ảnh ngay khi Pod sẵn sàng.");
-        return;
-      }
-      await _triggerDatasetGenerate(state.currentDatasetId, payload);
+      showToast("Đã tắt tính năng sinh ảnh giả — hãy dùng ảnh gốc thật để train sắc nhất.");
     }
 
     async function _triggerDatasetGenerate(datasetId, payload) {

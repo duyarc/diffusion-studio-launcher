@@ -7,6 +7,7 @@ import io
 import mimetypes
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
@@ -161,23 +162,29 @@ def caption_single_image(
             }
             for model_id in gemini_models:
                 url = f"{GEMINI_API_BASE}/{model_id}:generateContent"
-                try:
-                    resp = client.post(url, headers=gem_headers, json=gem_payload)
-                    if resp.status_code != 200:
-                        errors.append(f"{model_id}: HTTP {resp.status_code} {resp.text[:140]}")
-                        continue
-                    body = resp.json()
-                    cands = body.get("candidates") or []
-                    parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
-                    content = " ".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
-                    cleaned = clean_vlm_caption(content, trigger_word, subject_class)
-                    if not cleaned or cleaned == empty_head:
-                        errors.append(f"{model_id}: empty caption")
-                        continue
-                    return cleaned, model_id
-                except Exception as exc:
-                    errors.append(f"{model_id}: {exc}")
-                    continue
+                backoffs = (0.0, 0.0) if transport is not None else (4.0, 8.0)
+                for attempt in range(len(backoffs) + 1):
+                    try:
+                        resp = client.post(url, headers=gem_headers, json=gem_payload)
+                        if resp.status_code == 429 and attempt < len(backoffs):
+                            if backoffs[attempt] > 0:
+                                time.sleep(backoffs[attempt])
+                            continue
+                        if resp.status_code != 200:
+                            errors.append(f"{model_id}: HTTP {resp.status_code} {resp.text[:140]}")
+                            break
+                        body = resp.json()
+                        cands = body.get("candidates") or []
+                        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+                        content = " ".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+                        cleaned = clean_vlm_caption(content, trigger_word, subject_class)
+                        if not cleaned or cleaned == empty_head:
+                            errors.append(f"{model_id}: empty caption")
+                            break
+                        return cleaned, model_id
+                    except Exception as exc:
+                        errors.append(f"{model_id}: {exc}")
+                        break
 
         tok = hf_token.strip()
         if tok:
@@ -318,7 +325,7 @@ def start_dataset_auto_caption(
     def _worker() -> None:
         last_err: str | None = None
         try:
-            with ThreadPoolExecutor(max_workers=3) as pool:
+            with ThreadPoolExecutor(max_workers=2) as pool:
                 futures = [pool.submit(_run_one, im) for im in targets]
                 for fut in as_completed(futures):
                     if cancel_flag.is_set():
