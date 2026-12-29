@@ -3991,6 +3991,10 @@
           const dupBtnHtml = dupCount > 0
             ? `<button class="btn-danger-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;" onclick="deleteDuplicateDatasetImages()">Xóa ${dupCount} ảnh trùng</button>`
             : "";
+          const { planCount: cropPlanCount } = getCropCandidatesForTab(state.dsFilter);
+          const cropTabBtnHtml = cropPlanCount > 0
+            ? `<button class="btn-sm" type="button" style="padding:3px 9px;font-size:11.5px;" title="Tự crop ảnh độ phân giải cao trong nhóm này thành ảnh cận mặt mới (giữ nguyên ảnh gốc)" onclick="autoCropCurrentTab()">✂ Crop cận mặt (+${cropPlanCount})</button>`
+            : "";
           const anyUnselected = list.some((i) => !i.is_selected);
           const anySelected = list.some((i) => i.is_selected);
           bar.style.display = "flex";
@@ -4002,6 +4006,7 @@
             </div>
             <div class="ds-filter-acts">
               ${dupBtnHtml}
+              ${cropTabBtnHtml}
               <button class="btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;"${anyUnselected ? "" : " disabled"} onclick="bulkSetTabSelected(true)">Chọn hết tab</button>
               <button class="btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;"${anySelected ? "" : " disabled"} onclick="bulkSetTabSelected(false)">Bỏ chọn tab</button>
             </div>
@@ -4152,7 +4157,7 @@
         }
         const x = clampNum(fcx - cropW / 2, 0, Math.max(0, W - cropW));
         const y = clampNum(fcy - cropH * 0.38, 0, Math.max(0, H - cropH));
-        const alreadyClose = faceRatio >= 0.30 && Math.abs((W / H) - targetAspect) <= 0.25;
+        const alreadyClose = faceRatio >= 0.35 && Math.abs((W / H) - targetAspect) <= 0.25;
         return { x, y, w: cropW, h: cropH, faceRatio, alreadyClose };
       } catch {
         return null;
@@ -4260,6 +4265,88 @@
       }
       const created = await resp.json();
       return Array.isArray(created) ? created[0] : created;
+    }
+
+    function imageBaseStem(filename) {
+      const raw = String(filename || "");
+      const dot = raw.lastIndexOf(".");
+      const base = (dot > 0 ? raw.slice(0, dot) : raw).replace(/^src_[a-f0-9]+_/i, "");
+      return base.replace(/_crop$/i, "").toLowerCase();
+    }
+
+    function getCropCandidatesForTab(tabKey) {
+      if (!tabKey || tabKey === "flagged") return { candidates: [], planCount: 0 };
+      const meta = DS_FILTER_META[tabKey] || DS_FILTER_META.all;
+      const all = state.datasetImages || [];
+      const croppedStems = new Set(
+        all
+          .filter((im) => /_crop(?:\.[^.]+)?$/i.test(String(im.filename || "")))
+          .map((im) => imageBaseStem(im.filename))
+      );
+      const pool = tabKey === "closeup"
+        ? all.filter((im) => im.shot_type !== "closeup")
+        : all.filter((im) => meta.match(im) && im.shot_type !== "closeup");
+      const candidates = pool.filter((im) => {
+        if ((im.flags || []).includes("dup")) return false;
+        if (/_crop(?:\.[^.]+)?$/i.test(String(im.filename || ""))) return false;
+        if (croppedStems.has(imageBaseStem(im.filename))) return false;
+        return true;
+      });
+      candidates.sort((a, b) => {
+        const selDiff = Number(Boolean(a.is_selected)) - Number(Boolean(b.is_selected));
+        if (selDiff !== 0) return selDiff;
+        const pxDiff = ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0));
+        if (pxDiff !== 0) return pxDiff;
+        return (Number(b.blur_score || 0)) - (Number(a.blur_score || 0));
+      });
+      if (!candidates.length) return { candidates: [], planCount: 0 };
+      const activeList = all.filter((i) => meta.match(i));
+      const activeSel = activeList.filter((i) => i.is_selected).length;
+      const need = meta.max > activeSel
+        ? Math.min(8, meta.max - activeSel)
+        : 6;
+      return { candidates, planCount: Math.min(candidates.length, need) };
+    }
+
+    async function autoCropCurrentTab() {
+      const dsId = state.currentDatasetId;
+      if (!dsId) return;
+      const tabKey = state.dsFilter || "all";
+      const meta = DS_FILTER_META[tabKey] || DS_FILTER_META.all;
+      const { candidates, planCount } = getCropCandidatesForTab(tabKey);
+      if (!planCount) return showToast("Không còn ảnh bán thân/toàn thân mới để crop trong nhóm này.", true);
+      const statusEl = $("ds-triage-status");
+      statusEl.textContent = "Đang tải bộ nhận diện khuôn mặt...";
+      const landmarker = await loadFaceLandmarker();
+      if (!landmarker) {
+        statusEl.textContent = "";
+        return showToast("Không tải được MediaPipe FaceLandmarker.", true);
+      }
+      let cropped = 0;
+      let skipped = 0;
+      try {
+        for (let i = 0; i < candidates.length && cropped < planCount; i++) {
+          const im = candidates[i];
+          statusEl.textContent = `Đang crop cận mặt "${meta.label}" (${cropped + 1}/${planCount})...`;
+          try {
+            const img = await loadImageFromUrl(dsImgSrc(im));
+            const auto = computeAutoFaceCropRect(landmarker, img, 0.75);
+            if (!auto || auto.alreadyClose) {
+              skipped++;
+              continue;
+            }
+            const { blob, width, height } = await renderCroppedBlob(img, auto, im.filename);
+            await uploadCroppedNewDatasetImage(dsId, im, blob, width, height, "closeup");
+            cropped++;
+          } catch {
+            skipped++;
+          }
+        }
+        await loadDatasets();
+        showToast(`Đã crop thêm ${cropped} ảnh cận mặt mới cho tab "${meta.label}" (giữ nguyên ảnh gốc${skipped ? `; bỏ qua ${skipped} ảnh` : ""}).`);
+      } finally {
+        statusEl.textContent = "";
+      }
     }
 
     async function autoCropSelectedDatasetImages() {
