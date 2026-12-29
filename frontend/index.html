@@ -2484,7 +2484,7 @@
       </div>
       <div class="modal-foot">
         <button class="btn-ghost" type="button" onclick="closeCropModal()">Hủy</button>
-        <button id="btn-crop-save" class="btn-primary" type="button" onclick="saveCropModal()">Lưu đè</button>
+        <button id="btn-crop-save" class="btn-primary" type="button" onclick="saveCropModal()">Lưu ảnh mới</button>
       </div>
     </div>
   </div>
@@ -4211,6 +4211,57 @@
       return updated;
     }
 
+    async function uploadCroppedNewDatasetImage(datasetId, sourceImage, blob, width, height, shotType = null) {
+      let blur = sourceImage?.blur_score ?? null;
+      let angleTag = sourceImage?.angle_tag || "";
+      let finalShotType = shotType || sourceImage?.shot_type || "";
+      const flags = [];
+      if (Math.min(width, height) < 512) flags.push("small");
+      try {
+        const cropImg = await loadImageElement(blob);
+        const fp = computeBlurAndDhash(cropImg);
+        blur = fp.blur;
+        if (blur < 60) flags.push("blur");
+        const landmarker = state.faceLandmarker || (shotType ? null : await loadFaceLandmarker());
+        if (landmarker) {
+          const pose = detectFacePose(landmarker, cropImg);
+          if (pose.angle_tag) angleTag = pose.angle_tag;
+          if (!shotType && pose.shot_type) finalShotType = pose.shot_type;
+        }
+      } catch {}
+
+      const rawName = String(sourceImage?.filename || "crop.jpg");
+      const dotIdx = rawName.lastIndexOf(".");
+      const stem = (dotIdx > 0 ? rawName.slice(0, dotIdx) : rawName).replace(/^src_[a-f0-9]+_/i, "");
+      const ext = dotIdx > 0 ? rawName.slice(dotIdx) : ".jpg";
+      const outName = `${stem || "image"}_crop${ext}`;
+
+      const meta = {
+        width,
+        height,
+        blur_score: blur,
+        angle_tag: angleTag,
+        shot_type: finalShotType,
+        shot_label: ANGLE_LABELS[angleTag] || SHOT_LABELS[finalShotType] || "Ảnh cắt",
+        flags,
+        is_anchor: false,
+        is_selected: flags.length === 0,
+      };
+      const fd = new FormData();
+      fd.append("files", blob, outName);
+      fd.append("metadata_json", JSON.stringify([meta]));
+      const resp = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/upload`, {
+        method: "POST",
+        body: fd,
+      });
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => "");
+        throw new Error(txt || `Lỗi tạo ảnh mới (HTTP ${resp.status})`);
+      }
+      const created = await resp.json();
+      return Array.isArray(created) ? created[0] : created;
+    }
+
     async function autoCropSelectedDatasetImages() {
       const dsId = state.currentDatasetId;
       if (!dsId) return;
@@ -4237,14 +4288,14 @@
               continue;
             }
             const { blob, width, height } = await renderCroppedBlob(img, auto, im.filename);
-            await uploadReplacedDatasetImage(dsId, im.id, im.filename, blob, width, height, "closeup");
+            await uploadCroppedNewDatasetImage(dsId, im, blob, width, height, "closeup");
             cropped++;
           } catch {
             skipped++;
           }
         }
-        await selectDataset(dsId);
-        showToast(`Đã tự crop ${cropped} ảnh (bỏ qua ${skipped} ảnh đã cận mặt / không thấy mặt).`);
+        await loadDatasets();
+        showToast(`Đã tạo ${cropped} ảnh cận mặt mới (giữ nguyên ảnh gốc; bỏ qua ${skipped} ảnh).`);
       } finally {
         statusEl.textContent = "";
       }
@@ -4480,15 +4531,20 @@
       btn.textContent = "Đang lưu...";
       try {
         const { blob, width, height } = await renderCroppedBlob(_crop.imgEl, _crop.rect, _crop.image.filename);
-        await uploadReplacedDatasetImage(state.currentDatasetId, _crop.image.id, _crop.image.filename, blob, width, height, null);
+        const created = await uploadCroppedNewDatasetImage(state.currentDatasetId, _crop.image, blob, width, height, null);
         closeCropModal();
-        await selectDataset(state.currentDatasetId);
-        showToast(`Đã lưu đè ảnh crop (${width}×${height}).`);
+        await loadDatasets();
+        if (created?.id) {
+          state.focusedImageId = created.id;
+          renderDatasetGrid();
+          syncCaptionBar();
+        }
+        showToast(`Đã lưu thành ảnh mới (${width}×${height}).`);
       } catch (e) {
         showToast(e.message, true);
       } finally {
         btn.disabled = false;
-        btn.textContent = "Lưu đè";
+        btn.textContent = "Lưu ảnh mới";
       }
     }
 
