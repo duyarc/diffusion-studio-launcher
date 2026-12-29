@@ -834,3 +834,87 @@ def test_get_pod_live_status_does_not_resurrect_terminated_pod(tmp_path: Path) -
     assert res["stage"] == "terminated"
     assert get_pod_session(settings.db_path, "race-pod")["status"] == "terminated"
 
+
+def test_watchdog_auto_terminates_stopped_pod_and_studio_auto_stop_120(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    init_db(settings.db_path)
+
+    from backend.db import create_pod_session, get_pod_session, get_pod_template, utc_now_iso
+
+    tpl = get_pod_template(settings.db_path, "tpl-studio-moss")
+    assert tpl is not None
+    assert tpl["auto_stop_minutes"] == 120
+    assert tpl["idle_terminate_minutes"] == 8
+
+    now = utc_now_iso()
+    # Pod 1: still marked "ready" locally, RunPod reports EXITED
+    create_pod_session(
+        settings.db_path,
+        {
+            "pod_id": "exited-active-pod",
+            "name": "studio-test",
+            "gpu_id": "NVIDIA RTX A5000",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.27,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS",
+            "agent_token": "tok",
+            "comfy_url": "https://exited-active-pod-8188.proxy.runpod.net",
+            "agent_url": "https://exited-active-pod-8189.proxy.runpod.net",
+            "status": "ready",
+            "disk_gb": 45,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 8,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+    # Pod 2: already marked "stopped" locally with terminated_at=None
+    create_pod_session(
+        settings.db_path,
+        {
+            "pod_id": "stopped-local-pod",
+            "name": "studio-test",
+            "gpu_id": "NVIDIA RTX A5000",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.27,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS",
+            "agent_token": "tok",
+            "comfy_url": "https://stopped-local-pod-8188.proxy.runpod.net",
+            "agent_url": "https://stopped-local-pod-8189.proxy.runpod.net",
+            "status": "stopped",
+            "disk_gb": 45,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 8,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+
+    deleted_ids: list[str] = []
+
+    def rp_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.endswith("/exited-active-pod"):
+            return httpx.Response(200, json={"id": "exited-active-pod", "desiredStatus": "EXITED"})
+        if request.method == "DELETE":
+            deleted_ids.append(request.url.path.rstrip("/").split("/")[-1])
+            return httpx.Response(204)
+        return httpx.Response(200, json={})
+
+    rp_client = RunPodClient(api_key="rp_secret_key", transport=httpx.MockTransport(rp_handler))
+    watchdog = IdleWatchdog(settings, interval_s=30.0)
+    terminated = watchdog.run_once(
+        runpod_client=rp_client,
+        agent_transport=httpx.MockTransport(lambda _: httpx.Response(503)),
+    )
+
+    assert set(terminated) == {"exited-active-pod", "stopped-local-pod"}
+    assert set(deleted_ids) == {"exited-active-pod", "stopped-local-pod"}
+    for pid in ("exited-active-pod", "stopped-local-pod"):
+        row = get_pod_session(settings.db_path, pid)
+        assert row is not None
+        assert row["status"] == "terminated"
+        assert row["terminated_at"] is not None
+
+

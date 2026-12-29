@@ -217,7 +217,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "gpu_id": "NVIDIA RTX A5000",
         "cloud": "SECURE",
         "disk_gb": 45,
-        "auto_stop_minutes": 30,
+        "auto_stop_minutes": 120,
         "idle_terminate_minutes": 8,
         "auto_fallback": True,
         "max_fallback_price_usd": 0.75,
@@ -608,6 +608,14 @@ def init_db(db_path: Path) -> None:
             SET auto_stop_minutes = 120, idle_terminate_minutes = 10
             WHERE id = 'tpl-train-moss' AND is_builtin = 1
               AND auto_stop_minutes = 60
+            """
+        )
+        conn.execute(
+            """
+            UPDATE pod_templates
+            SET auto_stop_minutes = 120
+            WHERE id = 'tpl-studio-moss' AND is_builtin = 1
+              AND auto_stop_minutes = 30
             """
         )
         now = utc_now_iso()

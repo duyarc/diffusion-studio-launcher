@@ -1225,6 +1225,19 @@ class IdleWatchdog:
             except Exception:
                 continue
             is_train = live.get("pod_mode") == "train" or is_train_name
+            if live.get("stage") == "stopped" or live.get("runpod_status") in ("EXITED", "STOPPED"):
+                try:
+                    if is_train:
+                        self._auto_rescue_train_pod(sess, agent_transport=agent_transport)
+                    terminate_pod_session(
+                        self.settings,
+                        sess["pod_id"],
+                        runpod_client=runpod_client,
+                    )
+                    terminated.append(sess["pod_id"])
+                except Exception:
+                    continue
+                continue
             if live.get("stage") != "ready":
                 continue
 
@@ -1247,6 +1260,21 @@ class IdleWatchdog:
                 try:
                     if is_train:
                         self._auto_rescue_train_pod(sess, agent_transport=agent_transport)
+                    terminate_pod_session(
+                        self.settings,
+                        sess["pod_id"],
+                        runpod_client=runpod_client,
+                    )
+                    terminated.append(sess["pod_id"])
+                except Exception:
+                    continue
+
+        # Also clean up pods already marked "stopped" locally before the watchdog tick
+        for sess in list_pod_sessions(self.settings.db_path, active_only=False, limit=15):
+            if sess.get("status") == "stopped" and not sess.get("terminated_at"):
+                if sess["pod_id"] in terminated:
+                    continue
+                try:
                     terminate_pod_session(
                         self.settings,
                         sess["pod_id"],
