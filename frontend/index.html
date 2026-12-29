@@ -1562,6 +1562,51 @@
       color: var(--ok-ink);
       background: var(--ok-bg);
     }
+    .crop-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .crop-ratios {
+      display: inline-flex;
+      gap: 4px;
+    }
+    .crop-ratio-pill {
+      padding: 4px 10px;
+      font-size: 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-sub);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .crop-ratio-pill:hover { color: var(--text); }
+    .crop-ratio-pill.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .crop-stage {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--surface-sub);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      overflow: hidden;
+    }
+    .crop-canvas {
+      max-width: 100%;
+      max-height: 62vh;
+      touch-action: none;
+      user-select: none;
+      border-radius: 4px;
+    }
     .st-edit-preview {
       position: relative;
       display: none;
@@ -1726,6 +1771,7 @@
               <div class="ds-menu-wrap">
                 <button id="btn-ds-menu" class="btn-ghost btn-icon" type="button" title="Tùy chọn bộ ảnh" aria-label="Tùy chọn bộ ảnh" aria-haspopup="menu" aria-expanded="false" onclick="toggleDatasetMenu(event)">⋯</button>
                 <div id="ds-menu-pop" class="ds-menu-pop" role="menu">
+                  <button type="button" class="ds-menu-item" role="menuitem" onclick="closeDatasetMenu();autoCropSelectedDatasetImages()">Tự crop cận mặt (3:4)</button>
                   <button type="button" class="ds-menu-item" role="menuitem" onclick="openRenameDatasetBox()">Đổi tên</button>
                   <div class="ds-menu-sep"></div>
                   <button type="button" class="ds-menu-item danger" role="menuitem" onclick="closeDatasetMenu();deleteCurrentDataset()">Xóa</button>
@@ -2376,6 +2422,36 @@
     </div>
   </div>
 
+  <!-- Dataset Image Crop Modal -->
+  <div id="ds-crop-modal" class="overlay" onclick="if(event.target===this)closeCropModal()">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="crop-modal-title" style="max-width:760px;width:94vw;">
+      <div class="modal-head">
+        <div style="display:flex;align-items:baseline;gap:10px;">
+          <h3 id="crop-modal-title">Cắt ảnh</h3>
+          <span id="crop-dims" class="mono muted" style="font-size:12px;"></span>
+        </div>
+        <button class="btn-ghost btn-icon" type="button" aria-label="Đóng" onclick="closeCropModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="crop-toolbar">
+          <div class="crop-ratios">
+            <button type="button" class="crop-ratio-pill active" data-ratio="0.75" onclick="setCropRatio(0.75)">3:4</button>
+            <button type="button" class="crop-ratio-pill" data-ratio="1" onclick="setCropRatio(1)">1:1</button>
+            <button type="button" class="crop-ratio-pill" data-ratio="0" onclick="setCropRatio(0)">Tự do</button>
+          </div>
+          <button type="button" class="btn-sm" onclick="autoFrameCropModal()">✦ Tự căn mặt</button>
+        </div>
+        <div class="crop-stage">
+          <canvas id="ds-crop-canvas" class="crop-canvas"></canvas>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-ghost" type="button" onclick="closeCropModal()">Hủy</button>
+        <button id="btn-crop-save" class="btn-primary" type="button" onclick="saveCropModal()">Lưu đè</button>
+      </div>
+    </div>
+  </div>
+
   <div id="lightbox" class="overlay" onclick="this.classList.remove('open')">
     <img id="lightbox-img" alt="Preview" style="max-width:92vw;max-height:90vh;border-radius:10px;border:1px solid var(--border);" />
   </div>
@@ -2411,6 +2487,7 @@
       dsPollTimer: null,
       captionJob: null,
       capPollTimer: null,
+      imgBust: {},
       faceLandmarker: null,
       faceLandmarkerFailed: false,
       humanDetector: null,
@@ -2532,6 +2609,7 @@
       if (e.key === "Escape") {
         closeAllMenus();
         closeTemplateModal();
+        closeCropModal();
         toggleDrawer(false);
       }
     });
@@ -3814,7 +3892,7 @@
       $("ds-anchors").innerHTML = anchors.length
         ? anchors.map((a) => `
             <div class="ds-anchor-chip" title="${esc(a.shot_label)}" onclick="focusDatasetImage(${a.id})">
-              <img src="${esc(a.url)}" alt="${esc(a.shot_label)}" />
+              <img src="${esc(dsImgSrc(a))}" alt="${esc(a.shot_label)}" />
               <button class="ds-anchor-rm" aria-label="Bỏ Anchor" onclick="event.stopPropagation();toggleImageAnchor(${a.id})">×</button>
             </div>`).join("")
         : `<span class="dim" style="font-size:12px;">Bấm ★ trên ảnh gốc để chọn làm mẫu.</span>`;
@@ -3862,14 +3940,15 @@
           ? `<div class="ds-card-loading"><span class="ds-spinner"></span><span>${state.pendingRegen && !state.regenJob ? "Đang bật máy..." : "Đang tạo lại..."}</span></div>`
           : "";
         return `
-          <div class="${cls.join(" ")}" onclick="focusDatasetImage(${im.id})" ondblclick="openLightbox('${esc(im.url)}')">
-            <img src="${esc(im.url)}" alt="${esc(label)}" loading="lazy" />
+          <div class="${cls.join(" ")}" onclick="focusDatasetImage(${im.id})" ondblclick="openLightbox('${esc(dsImgSrc(im))}')">
+            <img src="${esc(dsImgSrc(im))}" alt="${esc(label)}" loading="lazy" />
             ${loadingHtml}
             ${im.is_anchor ? `<span class="ds-card-anchor-dot">★</span>` : ""}
             <div class="ds-card-acts">
               <button class="ds-act-btn ${im.is_selected ? "ok" : ""}" title="${im.is_selected ? "Bỏ chọn" : "Giữ ảnh"}" onclick="event.stopPropagation();toggleImageSelected(${im.id})">✓</button>
               <button class="ds-act-btn ${im.is_anchor ? "on" : ""}" title="Đặt/bỏ Anchor" onclick="event.stopPropagation();toggleImageAnchor(${im.id})">★</button>
               ${im.kind === "generated" ? `<button class="ds-act-btn" title="Tạo lại"${isRegen ? " disabled" : ""} onclick="event.stopPropagation();regenerateDatasetImageItem(${im.id})">↻</button>` : ""}
+              <button class="ds-act-btn" title="Cắt ảnh" onclick="event.stopPropagation();openCropModal(${im.id})">✂</button>
               <button class="ds-act-btn del" title="Xóa ảnh" onclick="event.stopPropagation();deleteDatasetImageItem(${im.id})">×</button>
             </div>
             <div class="ds-card-foot">
@@ -3940,6 +4019,398 @@
         Object.assign(im, updated);
         renderDatasetView();
       } catch (e) { showToast(e.message, true); }
+    }
+
+    function dsImgSrc(im) {
+      if (!im || !im.url) return "";
+      const bust = state.imgBust?.[im.id];
+      return bust ? `${im.url}?v=${bust}` : im.url;
+    }
+
+    function loadImageFromUrl(url) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error("Không tải được ảnh."));
+        img.src = url;
+      });
+    }
+
+    function clampNum(v, lo, hi) {
+      return Math.max(lo, Math.min(hi, v));
+    }
+
+    function computeAutoFaceCropRect(landmarker, img, aspect = 0.75) {
+      if (!landmarker) return null;
+      const W = img.naturalWidth || img.width;
+      const H = img.naturalHeight || img.height;
+      if (!W || !H) return null;
+      try {
+        const res = landmarker.detect(img);
+        const lm = res?.faceLandmarks?.[0];
+        if (!lm || !lm.length) return null;
+        let minX = 1, maxX = 0, minY = 1, maxY = 0;
+        for (const p of lm) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+        const fx1 = minX * W, fx2 = maxX * W;
+        const fy1 = minY * H, fy2 = maxY * H;
+        const fh = Math.max(1, fy2 - fy1);
+        const fcx = (fx1 + fx2) / 2;
+        const fcy = (fy1 + fy2) / 2;
+        const faceRatio = fh / H;
+
+        const targetAspect = aspect > 0 ? aspect : 0.75;
+        let cropH = Math.min(H, Math.max(fh / 0.36, Math.min(H, 512)));
+        let cropW = cropH * targetAspect;
+        if (cropW > W) {
+          cropW = W;
+          cropH = Math.min(H, cropW / targetAspect);
+        }
+        const x = clampNum(fcx - cropW / 2, 0, Math.max(0, W - cropW));
+        const y = clampNum(fcy - cropH * 0.38, 0, Math.max(0, H - cropH));
+        const alreadyClose = faceRatio >= 0.30 && Math.abs((W / H) - targetAspect) <= 0.25;
+        return { x, y, w: cropW, h: cropH, faceRatio, alreadyClose };
+      } catch {
+        return null;
+      }
+    }
+
+    function fitAspectRectCentered(W, H, aspect) {
+      if (!aspect || aspect <= 0) {
+        return { x: 0, y: 0, w: W, h: H };
+      }
+      let w = W, h = w / aspect;
+      if (h > H) {
+        h = H;
+        w = h * aspect;
+      }
+      return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+    }
+
+    async function renderCroppedBlob(img, rect, filename) {
+      const sx = Math.round(clampNum(rect.x, 0, img.naturalWidth - 1));
+      const sy = Math.round(clampNum(rect.y, 0, img.naturalHeight - 1));
+      const sw = Math.max(16, Math.round(Math.min(rect.w, img.naturalWidth - sx)));
+      const sh = Math.max(16, Math.round(Math.min(rect.h, img.naturalHeight - sy)));
+      const maxOut = 1536;
+      const scale = Math.min(1, maxOut / Math.max(sw, sh));
+      const ow = Math.max(16, Math.round(sw * scale));
+      const oh = Math.max(16, Math.round(sh * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = ow;
+      canvas.height = oh;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, ow, oh);
+      const isPng = String(filename || "").toLowerCase().endsWith(".png");
+      const mime = isPng ? "image/png" : "image/jpeg";
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, isPng ? undefined : 0.95));
+      if (!blob) throw new Error("Không xuất được ảnh crop.");
+      return { blob, width: ow, height: oh };
+    }
+
+    async function uploadReplacedDatasetImage(datasetId, imageId, filename, blob, width, height, shotType = null) {
+      const fd = new FormData();
+      fd.append("file", blob, filename || "crop.jpg");
+      fd.append("width", String(width));
+      fd.append("height", String(height));
+      if (shotType) fd.append("shot_type", shotType);
+      const resp = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/images/${imageId}/replace-file`, {
+        method: "POST",
+        body: fd,
+      });
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => "");
+        throw new Error(txt || `Lỗi lưu ảnh (HTTP ${resp.status})`);
+      }
+      const updated = await resp.json();
+      state.imgBust[imageId] = Date.now();
+      return updated;
+    }
+
+    async function autoCropSelectedDatasetImages() {
+      const dsId = state.currentDatasetId;
+      if (!dsId) return;
+      const targets = state.datasetImages.filter((im) => im.is_selected);
+      if (!targets.length) return showToast("Chưa có ảnh nào được chọn để crop.", true);
+      const statusEl = $("ds-triage-status");
+      statusEl.textContent = "Đang tải bộ nhận diện khuôn mặt...";
+      const landmarker = await loadFaceLandmarker();
+      if (!landmarker) {
+        statusEl.textContent = "";
+        return showToast("Không tải được MediaPipe FaceLandmarker.", true);
+      }
+      let cropped = 0;
+      let skipped = 0;
+      try {
+        for (let i = 0; i < targets.length; i++) {
+          const im = targets[i];
+          statusEl.textContent = `Đang tự crop ${i + 1}/${targets.length}...`;
+          try {
+            const img = await loadImageFromUrl(dsImgSrc(im));
+            const auto = computeAutoFaceCropRect(landmarker, img, 0.75);
+            if (!auto || auto.alreadyClose) {
+              skipped++;
+              continue;
+            }
+            const { blob, width, height } = await renderCroppedBlob(img, auto, im.filename);
+            await uploadReplacedDatasetImage(dsId, im.id, im.filename, blob, width, height, "closeup");
+            cropped++;
+          } catch {
+            skipped++;
+          }
+        }
+        await selectDataset(dsId);
+        showToast(`Đã tự crop ${cropped} ảnh (bỏ qua ${skipped} ảnh đã cận mặt / không thấy mặt).`);
+      } finally {
+        statusEl.textContent = "";
+      }
+    }
+
+    // Interactive Crop Modal
+    const _crop = {
+      image: null,
+      imgEl: null,
+      aspect: 0.75,
+      rect: { x: 0, y: 0, w: 100, h: 100 },
+      scale: 1,
+      drag: null,
+      bound: false,
+    };
+
+    function _bindCropCanvasEvents() {
+      if (_crop.bound) return;
+      const canvas = $("ds-crop-canvas");
+      if (!canvas) return;
+      _crop.bound = true;
+
+      const toImgPt = (ev) => {
+        const b = canvas.getBoundingClientRect();
+        const sx = canvas.width / Math.max(1, b.width);
+        const sy = canvas.height / Math.max(1, b.height);
+        return {
+          x: ((ev.clientX - b.left) * sx) / _crop.scale,
+          y: ((ev.clientY - b.top) * sy) / _crop.scale,
+        };
+      };
+
+      const hitHandle = (pt) => {
+        const r = _crop.rect;
+        const tol = 18 / _crop.scale;
+        const corners = [
+          ["nw", r.x, r.y],
+          ["ne", r.x + r.w, r.y],
+          ["sw", r.x, r.y + r.h],
+          ["se", r.x + r.w, r.y + r.h],
+        ];
+        for (const [name, cx, cy] of corners) {
+          if (Math.hypot(pt.x - cx, pt.y - cy) <= tol) return name;
+        }
+        if (pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h) return "move";
+        return null;
+      };
+
+      canvas.addEventListener("pointerdown", (ev) => {
+        if (!_crop.imgEl) return;
+        const pt = toImgPt(ev);
+        const mode = hitHandle(pt);
+        if (!mode) return;
+        ev.preventDefault();
+        canvas.setPointerCapture(ev.pointerId);
+        _crop.drag = { mode, startPt: pt, startRect: { ..._crop.rect } };
+      });
+
+      canvas.addEventListener("pointermove", (ev) => {
+        if (!_crop.imgEl) return;
+        const pt = toImgPt(ev);
+        if (!_crop.drag) {
+          const h = hitHandle(pt);
+          const cursors = { nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize", move: "move" };
+          canvas.style.cursor = cursors[h] || "default";
+          return;
+        }
+        const W = _crop.imgEl.naturalWidth;
+        const H = _crop.imgEl.naturalHeight;
+        const sr = _crop.drag.startRect;
+        const dx = pt.x - _crop.drag.startPt.x;
+        const dy = pt.y - _crop.drag.startPt.y;
+        const minSize = 64;
+
+        if (_crop.drag.mode === "move") {
+          _crop.rect = {
+            x: clampNum(sr.x + dx, 0, Math.max(0, W - sr.w)),
+            y: clampNum(sr.y + dy, 0, Math.max(0, H - sr.h)),
+            w: sr.w,
+            h: sr.h,
+          };
+          drawCropModal();
+          return;
+        }
+
+        let x1 = sr.x, y1 = sr.y, x2 = sr.x + sr.w, y2 = sr.y + sr.h;
+        const mode = _crop.drag.mode;
+        if (mode.includes("w")) x1 = clampNum(sr.x + dx, 0, x2 - minSize);
+        if (mode.includes("e")) x2 = clampNum(sr.x + sr.w + dx, x1 + minSize, W);
+        if (mode.includes("n")) y1 = clampNum(sr.y + dy, 0, y2 - minSize);
+        if (mode.includes("s")) y2 = clampNum(sr.y + sr.h + dy, y1 + minSize, H);
+
+        if (_crop.aspect > 0) {
+          const asp = _crop.aspect;
+          const anchorX = mode.includes("w") ? x2 : x1;
+          const anchorY = mode.includes("n") ? y2 : y1;
+          const maxW = mode.includes("w") ? anchorX : W - anchorX;
+          const maxH = mode.includes("n") ? anchorY : H - anchorY;
+          let nw = Math.max(minSize, x2 - x1);
+          let nh = nw / asp;
+          if (nh > maxH) {
+            nh = maxH;
+            nw = nh * asp;
+          }
+          if (nw > maxW) {
+            nw = maxW;
+            nh = nw / asp;
+          }
+          x1 = mode.includes("w") ? anchorX - nw : anchorX;
+          x2 = mode.includes("w") ? anchorX : anchorX + nw;
+          y1 = mode.includes("n") ? anchorY - nh : anchorY;
+          y2 = mode.includes("n") ? anchorY : anchorY + nh;
+        }
+
+        _crop.rect = { x: x1, y: y1, w: Math.max(minSize, x2 - x1), h: Math.max(minSize, y2 - y1) };
+        drawCropModal();
+      });
+
+      const endDrag = () => { _crop.drag = null; };
+      canvas.addEventListener("pointerup", endDrag);
+      canvas.addEventListener("pointercancel", endDrag);
+    }
+
+    function drawCropModal() {
+      const canvas = $("ds-crop-canvas");
+      const img = _crop.imgEl;
+      if (!canvas || !img) return;
+      const ctx = canvas.getContext("2d");
+      const s = _crop.scale;
+      const cw = canvas.width, ch = canvas.height;
+      ctx.clearRect(0, 0, cw, ch);
+      ctx.drawImage(img, 0, 0, cw, ch);
+
+      const rx = _crop.rect.x * s;
+      const ry = _crop.rect.y * s;
+      const rw = _crop.rect.w * s;
+      const rh = _crop.rect.h * s;
+
+      // Darken outside crop box
+      ctx.fillStyle = "rgba(0, 0, 0, 0.56)";
+      ctx.fillRect(0, 0, cw, ry);
+      ctx.fillRect(0, ry + rh, cw, Math.max(0, ch - (ry + rh)));
+      ctx.fillRect(0, ry, rx, rh);
+      ctx.fillRect(rx + rw, ry, Math.max(0, cw - (rx + rw)), rh);
+
+      // Rule-of-thirds grid
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.42)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let i = 1; i <= 2; i++) {
+        const gx = rx + (rw * i) / 3;
+        const gy = ry + (rh * i) / 3;
+        ctx.moveTo(gx, ry); ctx.lineTo(gx, ry + rh);
+        ctx.moveTo(rx, gy); ctx.lineTo(rx + rw, gy);
+      }
+      ctx.stroke();
+
+      // Crop border & corner handles
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.fillStyle = "#ffffff";
+      const hs = 9;
+      for (const [hx, hy] of [[rx, ry], [rx + rw, ry], [rx, ry + rh], [rx + rw, ry + rh]]) {
+        ctx.fillRect(hx - hs / 2, hy - hs / 2, hs, hs);
+      }
+
+      const dims = $("crop-dims");
+      if (dims) {
+        const ow = Math.round(_crop.rect.w);
+        const oh = Math.round(_crop.rect.h);
+        dims.textContent = `${ow}×${oh}px`;
+      }
+    }
+
+    async function openCropModal(imageId) {
+      const im = state.datasetImages.find((i) => i.id === imageId);
+      if (!im) return;
+      _bindCropCanvasEvents();
+      try {
+        const img = await loadImageFromUrl(dsImgSrc(im));
+        _crop.image = im;
+        _crop.imgEl = img;
+        _crop.aspect = 0.75;
+        const canvas = $("ds-crop-canvas");
+        const maxW = 700, maxH = 520;
+        const sc = Math.min(1, maxW / img.naturalWidth, maxH / img.naturalHeight);
+        _crop.scale = sc;
+        canvas.width = Math.max(100, Math.round(img.naturalWidth * sc));
+        canvas.height = Math.max(100, Math.round(img.naturalHeight * sc));
+
+        document.querySelectorAll("#ds-crop-modal .crop-ratio-pill").forEach((b) => {
+          b.classList.toggle("active", Number(b.dataset.ratio) === _crop.aspect);
+        });
+        _crop.rect = fitAspectRectCentered(img.naturalWidth, img.naturalHeight, _crop.aspect);
+        $("ds-crop-modal").classList.add("open");
+        drawCropModal();
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    function closeCropModal() {
+      $("ds-crop-modal")?.classList.remove("open");
+      _crop.drag = null;
+    }
+
+    function setCropRatio(ratio) {
+      _crop.aspect = Number(ratio) || 0;
+      document.querySelectorAll("#ds-crop-modal .crop-ratio-pill").forEach((b) => {
+        b.classList.toggle("active", Number(b.dataset.ratio) === _crop.aspect);
+      });
+      if (!_crop.imgEl) return;
+      _crop.rect = fitAspectRectCentered(_crop.imgEl.naturalWidth, _crop.imgEl.naturalHeight, _crop.aspect);
+      drawCropModal();
+    }
+
+    async function autoFrameCropModal() {
+      if (!_crop.imgEl) return;
+      const landmarker = await loadFaceLandmarker();
+      if (!landmarker) return showToast("Không tải được MediaPipe FaceLandmarker.", true);
+      const asp = _crop.aspect > 0 ? _crop.aspect : 0.75;
+      const auto = computeAutoFaceCropRect(landmarker, _crop.imgEl, asp);
+      if (!auto) return showToast("Không phát hiện rõ khuôn mặt trong ảnh.", true);
+      _crop.rect = { x: auto.x, y: auto.y, w: auto.w, h: auto.h };
+      drawCropModal();
+    }
+
+    async function saveCropModal() {
+      if (!_crop.image || !_crop.imgEl || !state.currentDatasetId) return;
+      const btn = $("btn-crop-save");
+      btn.disabled = true;
+      btn.textContent = "Đang lưu...";
+      try {
+        const { blob, width, height } = await renderCroppedBlob(_crop.imgEl, _crop.rect, _crop.image.filename);
+        await uploadReplacedDatasetImage(state.currentDatasetId, _crop.image.id, _crop.image.filename, blob, width, height, null);
+        closeCropModal();
+        await selectDataset(state.currentDatasetId);
+        showToast(`Đã lưu đè ảnh crop (${width}×${height}).`);
+      } catch (e) {
+        showToast(e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Lưu đè";
+      }
     }
 
     async function deleteDatasetImageItem(id) {

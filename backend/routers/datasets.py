@@ -300,6 +300,47 @@ def api_delete_dataset_image(
     return {"ok": delete_dataset_image(settings.db_path, image_id)}
 
 
+@router.post("/{dataset_id}/images/{image_id}/replace-file", response_model=DatasetImageOut)
+async def api_replace_dataset_image_file(
+    dataset_id: str,
+    image_id: int,
+    file: UploadFile = File(...),
+    width: int | None = Form(default=None),
+    height: int | None = Form(default=None),
+    shot_type: str | None = Form(default=None),
+    settings: Settings = Depends(get_settings),
+) -> DatasetImageOut:
+    im = get_dataset_image(settings.db_path, image_id)
+    if not im or im["dataset_id"] != dataset_id:
+        raise HTTPException(status_code=404, detail="Image not found")
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded image is empty")
+    img_path = resolve_safe_file(settings.db_path, dataset_id, im["filename"])
+    img_path.parent.mkdir(parents=True, exist_ok=True)
+    img_path.write_bytes(raw)
+
+    updates: dict[str, Any] = {}
+    if width is not None and width > 0:
+        updates["width"] = int(width)
+    if height is not None and height > 0:
+        updates["height"] = int(height)
+    if shot_type is not None and shot_type.strip():
+        updates["shot_type"] = shot_type.strip()
+    if width is not None and height is not None and width > 0 and height > 0:
+        flags = list(im.get("flags") or [])
+        if min(int(width), int(height)) >= 512:
+            flags = [f for f in flags if f != "small"]
+        elif "small" not in flags:
+            flags.append("small")
+        updates["flags"] = flags
+
+    if updates:
+        updated = update_dataset_image(settings.db_path, image_id, **updates)
+        im = updated or im
+    return DatasetImageOut(**decorate_image(dataset_id, im))
+
+
 @router.get("/{dataset_id}/file/{filename}")
 def api_get_dataset_file(
     dataset_id: str,

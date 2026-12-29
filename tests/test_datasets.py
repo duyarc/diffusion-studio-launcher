@@ -422,3 +422,43 @@ def test_auto_caption_gemini_priority_and_model_fallback(tmp_path: Path) -> None
         assert by_id[imgs[1]["id"]]["caption"] != expected
     finally:
         app.dependency_overrides.clear()
+
+
+def test_replace_dataset_image_file_updates_bytes_dims_and_flags(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    init_db(settings.db_path)
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        client = TestClient(app)
+        ds_id = client.post("/api/datasets", json={"name": "Crop Test", "trigger_word": "ohwx"}).json()["id"]
+        up = client.post(
+            f"/api/datasets/{ds_id}/upload",
+            files=[("files", ("orig.png", TINY_PNG, "image/png"))],
+            data={"metadata_json": json.dumps([{"width": 400, "height": 500, "flags": ["small"], "shot_type": "full"}])},
+        )
+        assert up.status_code == 200
+        img = up.json()[0]
+
+        new_bytes = TINY_PNG + b"CROPPED_PAYLOAD"
+        rep = client.post(
+            f"/api/datasets/{ds_id}/images/{img['id']}/replace-file",
+            files={"file": ("orig.png", new_bytes, "image/png")},
+            data={"width": "896", "height": "1152", "shot_type": "closeup"},
+        )
+        assert rep.status_code == 200
+        body = rep.json()
+        assert body["width"] == 896
+        assert body["height"] == 1152
+        assert body["shot_type"] == "closeup"
+        assert "small" not in body["flags"]
+        saved_path = dataset_images_dir(settings.db_path, ds_id) / img["filename"]
+        assert saved_path.read_bytes() == new_bytes
+
+        # Unknown image returns 404
+        missing = client.post(
+            f"/api/datasets/{ds_id}/images/999999/replace-file",
+            files={"file": ("orig.png", new_bytes, "image/png")},
+        )
+        assert missing.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
