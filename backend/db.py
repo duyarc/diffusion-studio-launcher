@@ -203,7 +203,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "max_fallback_price_usd": 0.75,
         "mirror_to_hf_private": True,
         "include_krita": False,
-        "image_override": "ostris/aitoolkit:latest",
+        "image_override": None,
         "network_volume_id": None,
         "network_volume_mount_path": "/workspace",
         "datacenter_id": None,
@@ -223,27 +223,27 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "max_fallback_price_usd": 0.75,
         "mirror_to_hf_private": True,
         "include_krita": False,
-        "image_override": "ostris/aitoolkit:latest",
+        "image_override": None,
         "network_volume_id": None,
         "network_volume_mount_path": "/workspace",
         "datacenter_id": None,
     },
     {
         "id": "tpl-train-moss",
-        "name": "Train · AI-Toolkit MOSS",
+        "name": "Train · Fizgig MOSS",
         "role": "train",
         "preset_id": "moss-image-sft-int8",
         "lora_ids": [],
         "gpu_id": "NVIDIA A40",
         "cloud": "SECURE",
-        "disk_gb": 60,
+        "disk_gb": 75,
         "auto_stop_minutes": 120,
         "idle_terminate_minutes": 10,
         "auto_fallback": True,
         "max_fallback_price_usd": 0.90,
         "mirror_to_hf_private": True,
         "include_krita": False,
-        "image_override": "ostris/aitoolkit:latest",
+        "image_override": "ghcr.io/shootthesound/fizgig:latest",
         "network_volume_id": None,
         "network_volume_mount_path": "/workspace",
         "datacenter_id": None,
@@ -568,9 +568,20 @@ def init_db(db_path: Path) -> None:
         conn.execute(
             """
             UPDATE pod_templates
-            SET image_override = 'ostris/aitoolkit:latest'
+            SET name = 'Train · Fizgig MOSS',
+                image_override = 'ghcr.io/shootthesound/fizgig:latest',
+                disk_gb = CASE WHEN disk_gb < 75 THEN 75 ELSE disk_gb END
             WHERE id = 'tpl-train-moss' AND is_builtin = 1
-              AND (image_override IS NULL OR image_override = '')
+              AND (image_override IS NULL OR image_override = '' OR image_override LIKE '%aitoolkit%')
+            """
+        )
+        conn.execute(
+            """
+            UPDATE pod_templates
+            SET image_override = NULL
+            WHERE id IN ('tpl-dataset-klein9b', 'tpl-studio-moss')
+              AND is_builtin = 1
+              AND image_override LIKE '%aitoolkit%'
             """
         )
         try:

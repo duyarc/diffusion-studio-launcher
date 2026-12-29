@@ -329,6 +329,9 @@ def test_auto_fallback_success_and_no_gpu_error(tmp_path: Path) -> None:
     assert sess["fallback_used"] is True
     assert "A40" in (sess["fallback_message"] or "")
 
+    from backend.db import update_pod_session
+    update_pod_session(settings.db_path, sess["pod_id"], status="terminated")
+
     # Case 1b: SECURE primary out of stock -> never downgrades to cheaper COMMUNITY GPU
     sec_attempts: list[tuple[str, str]] = []
 
@@ -357,6 +360,8 @@ def test_auto_fallback_success_and_no_gpu_error(tmp_path: Path) -> None:
     assert sec_attempts == [("NVIDIA RTX A5000", "SECURE"), ("NVIDIA A40", "SECURE")]
     assert sess_sec["pod_id"] == "fb-sec-1"
     assert sess_sec["cloud"] == "SECURE"
+
+    update_pod_session(settings.db_path, sess_sec["pod_id"], status="terminated")
 
     # Case 2: All within-budget candidates fail -> raises NoGpuAvailableError listing ALL available GPUs (incl. H200)
     def rp_always_full(request: httpx.Request) -> httpx.Response:
@@ -749,4 +754,83 @@ def test_pod_templates_crud_and_launch_krita_flag(tmp_path: Path) -> None:
         assert client.delete("/api/templates/tpl-fast-vol").status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+def test_launch_pod_reuses_existing_active_pod_prevents_duplicates(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    init_db(settings.db_path)
+
+    create_calls: list[dict] = []
+
+    def rp_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v2/pods":
+            payload = json.loads(request.content.decode("utf-8"))
+            create_calls.append(payload)
+            return httpx.Response(200, json={"id": f"pod-dup-{len(create_calls)}", "desiredStatus": "RUNNING"})
+        return httpx.Response(404)
+
+    rp_client = RunPodClient(api_key="rp_secret_key", transport=httpx.MockTransport(rp_handler))
+    from backend.models import PodLaunchRequest
+    from backend.services.pod_orchestrator import launch_pod_session
+
+    first = launch_pod_session(
+        settings,
+        PodLaunchRequest(preset_id="moss-image-sft-int8", name="tpl-studio-moss"),
+        runpod_client=rp_client,
+    )
+    second = launch_pod_session(
+        settings,
+        PodLaunchRequest(preset_id="moss-image-sft-int8", name="tpl-studio-moss"),
+        runpod_client=rp_client,
+    )
+    assert first["reused"] is False
+    assert second["reused"] is True
+    assert second["pod_id"] == first["pod_id"]
+    assert len(create_calls) == 1
+
+
+def test_get_pod_live_status_does_not_resurrect_terminated_pod(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    init_db(settings.db_path)
+
+    from backend.db import create_pod_session, get_pod_session, update_pod_session, utc_now_iso
+    from backend.services.pod_orchestrator import get_pod_live_status
+
+    now = utc_now_iso()
+    create_pod_session(
+        settings.db_path,
+        {
+            "pod_id": "race-pod",
+            "name": "tpl-studio-moss",
+            "gpu_id": "NVIDIA RTX A5000",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.27,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS",
+            "agent_token": "tok",
+            "comfy_url": "https://race-pod-8188.proxy.runpod.net",
+            "agent_url": "https://race-pod-8189.proxy.runpod.net",
+            "status": "provisioning",
+            "disk_gb": 45,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 8,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+
+    def rp_handler(request: httpx.Request) -> httpx.Response:
+        # Simulate concurrent termination happening while /v2/pods/{id} is in flight
+        update_pod_session(settings.db_path, "race-pod", status="terminated", terminated_at=utc_now_iso())
+        return httpx.Response(200, json={"id": "race-pod", "desiredStatus": "RUNNING"})
+
+    rp_client = RunPodClient(api_key="rp_secret_key", transport=httpx.MockTransport(rp_handler))
+    res = get_pod_live_status(
+        settings,
+        "race-pod",
+        runpod_client=rp_client,
+        agent_transport=httpx.MockTransport(lambda _: httpx.Response(503)),
+    )
+    assert res["stage"] == "terminated"
+    assert get_pod_session(settings.db_path, "race-pod")["status"] == "terminated"
 

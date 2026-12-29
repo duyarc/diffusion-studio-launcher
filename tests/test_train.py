@@ -28,6 +28,7 @@ from backend.services.dataset_service import dataset_images_dir
 from backend.services.pod_orchestrator import IdleWatchdog, get_pod_live_status, launch_pod_from_template
 from backend.services.train_service import (
     build_moss_aitoolkit_yaml,
+    build_moss_fizgig_config,
     get_train_sample_path,
     poll_train_job,
     publish_train_checkpoint,
@@ -60,11 +61,11 @@ class _FakeRunPodClient:
 
 def test_build_moss_aitoolkit_yaml_structure() -> None:
     defaults = TrainStartRequest(dataset_id="ds_test", lora_name="x")
-    assert defaults.base_model_id == "OpenMOSS-Team/MOSS-Image-SFT"
+    assert defaults.base_model_id == "OpenMOSS-Team/MOSS-Image-Base"
     assert defaults.steps == 1500
     assert defaults.save_every == 250
     assert defaults.sample_every == 250
-    assert defaults.lr == 1.5e-4
+    assert defaults.lr == 1.4e-4
     assert defaults.lora_rank == 32
     assert defaults.quantize_type == "convrot8"
 
@@ -215,10 +216,91 @@ def test_train_pod_launch_injects_train_agent_not_comfy(tmp_path: Path) -> None:
     assert sess["name"] == "tpl-train-moss"  # no tpl-tpl- double prefix
     assert len(rp.created) == 1
     req = rp.created[0]
-    assert req["image"] == "ostris/aitoolkit:latest"
+    assert req["image"] == "ghcr.io/shootthesound/fizgig:latest"
     assert "TRAIN_AGENT_B64" in req["env"]
     assert "BOOTSTRAP_MANIFEST_B64" not in req["env"]
     assert "POD_AGENT_B64" not in req["env"]
+    assert "TRAIN_ENGINE=fizgig" in req["cmd"][0]
+
+
+def test_build_moss_fizgig_config_and_scan(tmp_path: Path) -> None:
+    cfg = build_moss_fizgig_config(
+        run_name="trieudang_v4",
+        trigger_word="trieudang",
+        subject_class="young woman",
+        dataset_dir="/tmp/train_workspace/datasets/tr_4",
+        image_count=21,
+        mode="character",
+        steps=1500,
+        save_every=250,
+        sample_every=250,
+        resolution=1024,
+    )
+    assert cfg["engine"] == "fizgig"
+    assert cfg["dit"]["filename"] == "diffusion_models/moss_image_base_bf16.safetensors"
+    assert cfg["preview_dit"]["filename"] == "diffusion_models/moss_image_sft_int8_convrot.safetensors"
+    assert cfg["vae"]["filename"] == "vae/flux2-vae_small.safetensors"
+    assert cfg["text_encoder"]["filename"] == "text_encoders/qwen3.5_9b_int8_convrot.safetensors"
+    assert cfg["optimizer_type"] == "muon"
+    assert cfg["adaptive_lr"] is True
+    assert cfg["ema_decay"] == 0.98
+    assert cfg["lownoise_pct"] == "11:7:40:8:3"
+    assert cfg["face_boost"] is True
+    assert cfg["lora_sft"] is False
+    assert cfg["max_epochs"] == 71
+    assert cfg["total_steps"] == 71 * 21
+    assert all("trieudang, young woman" in p for p in cfg["prompts"])
+
+    # Style mode switches to CAME without face boost
+    st = build_moss_fizgig_config(
+        run_name="style_v1",
+        trigger_word="tok",
+        dataset_dir="/tmp/ds",
+        image_count=10,
+        mode="style",
+        lr=5e-5,
+    )
+    assert st["optimizer_type"] == "came"
+    assert st["adaptive_lr"] is False
+    assert st["ema_decay"] == 0.0
+    assert st["face_boost"] is False
+
+    # SFT base enables lora_sft and drops preview checkpoint
+    sft = build_moss_fizgig_config(
+        run_name="sft_v1",
+        trigger_word="tok",
+        dataset_dir="/tmp/ds",
+        image_count=20,
+        base_model_id="OpenMOSS-Team/MOSS-Image-SFT",
+    )
+    assert sft["lora_sft"] is True
+    assert sft["preview_dit"] is None
+
+    # Fizgig checkpoint & sample filename parsing
+    run_dir = tmp_path / "output" / "trieudang_v4"
+    sample_dir = run_dir / "sample"
+    sample_dir.mkdir(parents=True)
+    (run_dir / "trieudang_v4-000012.safetensors").write_bytes(b"a" * 32)
+    (run_dir / "trieudang_v4-000071.safetensors").write_bytes(b"b" * 48)
+    (run_dir / "trieudang_v4.safetensors").write_bytes(b"c" * 64)
+    (sample_dir / "trieudang_v4_e000012_00_123456_42.png").write_bytes(b"p0")
+    (sample_dir / "trieudang_v4_e000012_01_123457_43.png").write_bytes(b"p1")
+    (sample_dir / ".prompts_trieudang_v4.json").write_text("{}", encoding="utf-8")
+
+    ckpts = train_agent.scan_checkpoints(run_dir, total_steps=71 * 21, steps_per_epoch=21)
+    assert [c["step"] for c in ckpts] == [12 * 21, 71 * 21]
+    assert ckpts[-1]["filename"] == "trieudang_v4.safetensors"
+    assert ckpts[-1]["is_final"] is True
+
+    samples = train_agent.scan_samples(run_dir, steps_per_epoch=21)
+    assert [g["step"] for g in samples] == [12 * 21]
+    assert [im["prompt_idx"] for im in samples[0]["images"]] == [0, 1]
+
+    r = train_agent._TrainRunner()
+    r.total_steps = 1491
+    r._parse_line("epoch 12/71  avr_loss=0.4123  step=252  1.23s/step")
+    assert r.current_step == 252
+    assert r.loss == 0.4123
 
 
 def test_train_api_start_poll_sample_cache_and_publish_terminates_pod(tmp_path: Path) -> None:

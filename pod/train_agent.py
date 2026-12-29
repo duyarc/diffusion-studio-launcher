@@ -24,23 +24,33 @@ from pydantic import BaseModel, Field
 
 TRAIN_WORKSPACE = Path(os.getenv("TRAIN_WORKSPACE", "/tmp/train_workspace")).resolve()
 AITK_DIR = Path(os.getenv("AITK_DIR", "/app/ai-toolkit")).resolve()
+FIZGIG_DIR = Path(os.getenv("FIZGIG_DIR", "/opt/Fizgig")).resolve()
 
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 _SAMPLE_FILE_RE = re.compile(r"__0*(\d+)_(\d+)\.(?:jpg|jpeg|png|webp)$", re.IGNORECASE)
+_FIZGIG_SAMPLE_FILE_RE = re.compile(r"_e0*(\d+)_(\d+)_.*\.(?:jpg|jpeg|png|webp)$", re.IGNORECASE)
 _CKPT_STEP_RE = re.compile(r"_0*(\d+)\.safetensors$", re.IGNORECASE)
+_FIZGIG_STEP_CKPT_RE = re.compile(r"-step0*(\d+)\.safetensors$", re.IGNORECASE)
+_FIZGIG_EPOCH_CKPT_RE = re.compile(r"-0*(\d{4,6})\.safetensors$", re.IGNORECASE)
+_FIZGIG_EPOCH_LINE_RE = re.compile(
+    r"\bepoch\s+(\d+)/(\d+)\b.*?\bavr_loss=([0-9]+\.[0-9]+(?:e-?\d+)?)\b.*?\bstep=(\d+)\b",
+    re.IGNORECASE,
+)
 _STEP_RATIO_RE = re.compile(r"(?:^|[\s\[(|])(\d+)\s*/\s*(\d+)(?:$|[\s\])|,])")
 _STEP_KV_RE = re.compile(r"\bstep[:=\s]+(\d+)\b", re.IGNORECASE)
-_LOSS_RE = re.compile(r"\bloss[:=\s]+([0-9]+\.[0-9]+(?:e-?\d+)?)\b", re.IGNORECASE)
+_LOSS_RE = re.compile(r"\b(?:avr_)?loss[:=\s]+([0-9]+\.[0-9]+(?:e-?\d+)?)\b", re.IGNORECASE)
 
-app = FastAPI(title="Diffusion Studio Training Agent", version="0.1.0")
+app = FastAPI(title="Diffusion Studio Training Agent", version="0.2.0")
 
 
 class TrainStartPayload(BaseModel):
     job_id: str = Field(min_length=1, max_length=64)
     run_name: str = Field(min_length=1, max_length=64)
-    config_yaml: str = Field(min_length=10)
-    total_steps: int = Field(default=1200, ge=1, le=50000)
+    config_yaml: str = Field(default="")
+    total_steps: int = Field(default=1500, ge=1, le=50000)
     auto_publish_hf_prefix: str | None = None
+    engine: str = Field(default="aitoolkit")
+    fizgig_config: dict[str, Any] | None = None
 
 
 class TrainPublishPayload(BaseModel):
@@ -84,60 +94,88 @@ def _resolve_under(root: Path, *parts: str) -> Path:
     return target
 
 
-def scan_checkpoints(output_run_dir: Path, total_steps: int) -> list[dict[str, Any]]:
-    """Scan saved .safetensors checkpoints in an ai-toolkit run directory."""
+def scan_checkpoints(
+    output_run_dir: Path,
+    total_steps: int,
+    steps_per_epoch: int = 0,
+) -> list[dict[str, Any]]:
+    """Scan saved .safetensors checkpoints from ai-toolkit or Fizgig run directories."""
     if not output_run_dir.exists() or not output_run_dir.is_dir():
         return []
     run_name = output_run_dir.name
-    items: list[dict[str, Any]] = []
-    for entry in output_run_dir.iterdir():
+    by_step: dict[int, dict[str, Any]] = {}
+    for entry in sorted(output_run_dir.iterdir(), key=lambda p: p.name):
         if not entry.is_file() or entry.suffix.lower() != ".safetensors":
             continue
         size_b = entry.stat().st_size
         if size_b <= 0:
             continue
-        m = _CKPT_STEP_RE.search(entry.name)
-        if m:
-            step = int(m.group(1))
+        m_step = _CKPT_STEP_RE.search(entry.name)
+        m_fz_step = _FIZGIG_STEP_CKPT_RE.search(entry.name)
+        m_fz_ep = _FIZGIG_EPOCH_CKPT_RE.search(entry.name)
+        if m_step:
+            step = int(m_step.group(1))
             is_final = step >= total_steps
+        elif m_fz_step:
+            step = int(m_fz_step.group(1))
+            is_final = step >= total_steps
+        elif m_fz_ep:
+            ep = int(m_fz_ep.group(1))
+            step = ep * steps_per_epoch if steps_per_epoch > 0 else ep
+            is_final = total_steps > 0 and step >= total_steps
         elif entry.stem == run_name:
             step = int(total_steps)
             is_final = True
         else:
             step = int(total_steps)
             is_final = False
-        items.append(
-            {
-                "filename": entry.name,
-                "step": step,
-                "size_bytes": size_b,
-                "is_final": is_final,
-            }
-        )
+        cand = {
+            "filename": entry.name,
+            "step": step,
+            "size_bytes": size_b,
+            "is_final": is_final,
+        }
+        prev = by_step.get(step)
+        if prev is None or (cand["is_final"] and not prev["is_final"]) or entry.stem == run_name:
+            by_step[step] = cand
+    items = list(by_step.values())
     items.sort(key=lambda x: (x["step"], x["filename"]))
     return items
 
 
-def scan_samples(output_run_dir: Path) -> list[dict[str, Any]]:
-    """Scan generated sample images grouped by training step."""
-    samples_dir = output_run_dir / "samples"
-    if not samples_dir.exists() or not samples_dir.is_dir():
-        return []
+def scan_samples(output_run_dir: Path, steps_per_epoch: int = 0) -> list[dict[str, Any]]:
+    """Scan generated sample images grouped by training step (ai-toolkit 'samples/' or Fizgig 'sample/')."""
     grouped: dict[int, list[dict[str, Any]]] = {}
-    for entry in sorted(samples_dir.iterdir()):
-        if not entry.is_file() or entry.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
+    seen_files: set[str] = set()
+    for folder_name in ("samples", "sample"):
+        samples_dir = output_run_dir / folder_name
+        if not samples_dir.exists() or not samples_dir.is_dir():
             continue
-        m = _SAMPLE_FILE_RE.search(entry.name)
-        if not m:
-            continue
-        step = int(m.group(1))
-        prompt_idx = int(m.group(2))
-        grouped.setdefault(step, []).append(
-            {
-                "filename": entry.name,
-                "prompt_idx": prompt_idx,
-            }
-        )
+        for entry in sorted(samples_dir.iterdir()):
+            if not entry.is_file() or entry.name.startswith("."):
+                continue
+            if entry.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
+                continue
+            if entry.name in seen_files:
+                continue
+            m = _SAMPLE_FILE_RE.search(entry.name)
+            mf = _FIZGIG_SAMPLE_FILE_RE.search(entry.name)
+            if m:
+                step = int(m.group(1))
+                prompt_idx = int(m.group(2))
+            elif mf:
+                ep = int(mf.group(1))
+                step = ep * steps_per_epoch if steps_per_epoch > 0 else ep
+                prompt_idx = int(mf.group(2))
+            else:
+                continue
+            seen_files.add(entry.name)
+            grouped.setdefault(step, []).append(
+                {
+                    "filename": entry.name,
+                    "prompt_idx": prompt_idx,
+                }
+            )
     result: list[dict[str, Any]] = []
     for step in sorted(grouped.keys()):
         imgs = sorted(grouped[step], key=lambda x: (x["prompt_idx"], x["filename"]))
@@ -163,6 +201,8 @@ class _TrainRunner:
         self._cancel_requested: bool = False
         self.auto_publish_hf_prefix: str | None = None
         self.auto_published: dict[str, Any] | None = None
+        self.engine: str = "aitoolkit"
+        self.steps_per_epoch: int = 0
 
     def touch(self) -> None:
         with self._lock:
@@ -170,7 +210,7 @@ class _TrainRunner:
 
     def is_running(self) -> bool:
         with self._lock:
-            return self.status == "running" and self.proc is not None and self.proc.poll() is None
+            return self.status == "running" and (self.proc is None or self.proc.poll() is None)
 
     def idle_seconds(self) -> float:
         with self._lock:
@@ -179,6 +219,17 @@ class _TrainRunner:
             return max(0.0, time.monotonic() - self.last_activity_ts)
 
     def _parse_line(self, line: str) -> None:
+        m_fz = _FIZGIG_EPOCH_LINE_RE.search(line)
+        if m_fz:
+            try:
+                self.loss = float(m_fz.group(3))
+            except ValueError:
+                pass
+            val = int(m_fz.group(4))
+            if self.total_steps == 0 or val <= self.total_steps:
+                self.current_step = max(self.current_step, val)
+            return
+
         m_ratio = _STEP_RATIO_RE.search(line)
         if m_ratio:
             cur = int(m_ratio.group(1))
@@ -200,24 +251,264 @@ class _TrainRunner:
             except ValueError:
                 pass
 
+    def _log(self, msg: str) -> None:
+        with self._lock:
+            self.logs.append(msg)
+            self.last_activity_ts = time.monotonic()
+
+    def _download_hf_file(self, spec: dict[str, Any], label: str) -> str:
+        from huggingface_hub import hf_hub_download
+
+        repo_id = str(spec["repo_id"]).strip()
+        filename = str(spec["filename"]).strip()
+        use_token = bool(spec.get("use_token", False))
+        tok = (os.getenv("HF_TOKEN") or "").strip() if use_token else None
+        self._log(f"[fizgig] Downloading {label}: {repo_id}/{filename} ...")
+        path = hf_hub_download(repo_id=repo_id, filename=filename, token=tok or None)
+        self._log(f"[fizgig] Ready {label}: {path}")
+        return path
+
+    def _run_subproc(
+        self,
+        cmd: list[str],
+        cwd: Path,
+        env: dict[str, str],
+        label: str,
+    ) -> int:
+        self._log(f"[fizgig] Starting {label} ...")
+        with self._lock:
+            if self._cancel_requested:
+                return -1
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(cwd),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                env=env,
+            )
+            self.proc = proc
+        if proc.stdout is not None:
+            for raw in proc.stdout:
+                line = raw.rstrip("\r\n")
+                if not line:
+                    continue
+                with self._lock:
+                    self.logs.append(line)
+                    self._parse_line(line)
+                    self.last_activity_ts = time.monotonic()
+        return proc.wait()
+
+    def _run_fizgig_pipeline(self, payload: TrainStartPayload) -> None:
+        auto_prefix = self.auto_publish_hf_prefix
+        run_name = payload.run_name
+        cfg = payload.fizgig_config or {}
+        total_steps = int(cfg.get("total_steps") or payload.total_steps or 1500)
+        try:
+            if not (FIZGIG_DIR / "src" / "fizgig" / "families" / "train.py").exists():
+                raise RuntimeError(f"Fizgig train.py not found under {FIZGIG_DIR}")
+
+            env = os.environ.copy()
+            env["PYTHONUNBUFFERED"] = "1"
+            env["HF_XET_HIGH_PERFORMANCE"] = "1"
+            env["PYTHONPATH"] = str(FIZGIG_DIR / "src")
+            env.setdefault("HF_HOME", "/tmp/hf_cache")
+
+            # 1. Fetch model files (cached under HF_HOME)
+            dit_path = self._download_hf_file(cfg["dit"], "DiT")
+            if self._cancel_requested:
+                return self._finish_cancelled()
+            vae_path = self._download_hf_file(cfg["vae"], "VAE")
+            if self._cancel_requested:
+                return self._finish_cancelled()
+            te_path = self._download_hf_file(cfg["text_encoder"], "Text Encoder")
+            if self._cancel_requested:
+                return self._finish_cancelled()
+            preview_dit_path: str | None = None
+            if cfg.get("preview_dit"):
+                preview_dit_path = self._download_hf_file(cfg["preview_dit"], "Preview SFT DiT")
+                if self._cancel_requested:
+                    return self._finish_cancelled()
+
+            # 2. Write dataset TOML & sample prompts file
+            dataset_dir = Path(str(cfg.get("dataset_dir") or (TRAIN_WORKSPACE / "datasets" / payload.job_id)))
+            cache_dir = TRAIN_WORKSPACE / "datasets" / f"{payload.job_id}_cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            res = int(cfg.get("resolution") or 1024)
+            toml_path = TRAIN_WORKSPACE / "configs" / f"{payload.job_id}_dataset.toml"
+            toml_text = (
+                "[general]\n"
+                f"resolution = [{res}, {res}]\n"
+                'caption_extension = ".txt"\n'
+                "batch_size = 1\n"
+                "num_repeats = 1\n"
+                "enable_bucket = true\n"
+                "bucket_no_upscale = true\n\n"
+                "[[datasets]]\n"
+                f'image_directory = "{dataset_dir.as_posix()}"\n'
+                f'cache_directory = "{cache_dir.as_posix()}"\n'
+            )
+            toml_path.write_text(toml_text, encoding="utf-8")
+
+            prompts = [str(p).strip() for p in (cfg.get("prompts") or []) if str(p).strip()]
+            prompts_path = TRAIN_WORKSPACE / "configs" / f"{payload.job_id}_prompts.txt"
+            prompts_path.write_text("\n".join(prompts) + "\n", encoding="utf-8")
+
+            run_dir = TRAIN_WORKSPACE / "output" / run_name
+            run_dir.mkdir(parents=True, exist_ok=True)
+
+            # 3. Cache latents
+            rc = self._run_subproc(
+                [
+                    sys.executable,
+                    str(FIZGIG_DIR / "src" / "fizgig" / "families" / "cache.py"),
+                    "--family", "moss_image",
+                    "--stage", "latents",
+                    "--dataset_config", str(toml_path),
+                    "--model", vae_path,
+                ],
+                FIZGIG_DIR,
+                env,
+                "cache latents",
+            )
+            if self._cancel_requested:
+                return self._finish_cancelled()
+            if rc != 0:
+                raise RuntimeError(f"Fizgig cache latents exited ({rc})")
+
+            # 4. Cache text embeddings
+            rc = self._run_subproc(
+                [
+                    sys.executable,
+                    str(FIZGIG_DIR / "src" / "fizgig" / "families" / "cache.py"),
+                    "--family", "moss_image",
+                    "--stage", "text",
+                    "--dataset_config", str(toml_path),
+                    "--model", te_path,
+                ],
+                FIZGIG_DIR,
+                env,
+                "cache text",
+            )
+            if self._cancel_requested:
+                return self._finish_cancelled()
+            if rc != 0:
+                raise RuntimeError(f"Fizgig cache text exited ({rc})")
+
+            # 5. Build Fizgig train.py command
+            rank = int(cfg.get("lora_rank") or 32)
+            cmd = [
+                sys.executable,
+                str(FIZGIG_DIR / "src" / "fizgig" / "families" / "train.py"),
+                "--family", "moss_image",
+                "--dataset_config", str(toml_path),
+                "--dit", dit_path,
+                "--output_dir", str(run_dir),
+                "--output_name", run_name,
+                "--network_dim", str(rank),
+                "--network_alpha", str(rank),
+                "--learning_rate", str(cfg.get("lr", 1.4e-4)),
+                "--max_train_epochs", str(int(cfg.get("max_epochs") or 70)),
+                "--save_every_n_epochs", str(int(cfg.get("save_every_epochs") or 10)),
+                "--seed", "42",
+                "--precision", str(cfg.get("precision") or "auto"),
+                "--compile_blocks", "auto",
+                "--optimizer_type", str(cfg.get("optimizer_type") or "muon"),
+                "--vae", vae_path,
+                "--text_encoder", te_path,
+            ]
+            opt_args = str(cfg.get("optimizer_args") or "").strip()
+            if opt_args:
+                cmd += ["--optimizer_args", opt_args]
+            if cfg.get("adaptive_lr"):
+                cmd += [
+                    "--adaptive_lr",
+                    "--adaptive_lr_min", str(cfg.get("adaptive_lr_min", 1e-4)),
+                    "--adaptive_lr_max", str(cfg.get("adaptive_lr_max", 2e-4)),
+                ]
+            ema = float(cfg.get("ema_decay") or 0.0)
+            if ema > 0:
+                cmd += ["--ema_decay", f"{ema:g}"]
+            lownoise = str(cfg.get("lownoise_pct") or "").strip()
+            if lownoise:
+                cmd += ["--family_option", f"lownoise_pct={lownoise}"]
+            if cfg.get("lora_sft"):
+                cmd += ["--family_option", "lora_sft=1"]
+            if cfg.get("face_boost"):
+                cmd += [
+                    "--face_weight", "9",
+                    "--face_area", "head",
+                    "--face_cycle", "3:1",
+                    "--face_until", "12:600",
+                ]
+            if preview_dit_path:
+                cmd += ["--preview_checkpoint", preview_dit_path]
+            if prompts:
+                cmd += [
+                    "--sample_prompts", str(prompts_path),
+                    "--sample_every_n_epochs", str(int(cfg.get("sample_every_epochs") or 10)),
+                    "--sample_at_first",
+                    "--sample_width", "896",
+                    "--sample_height", "1152",
+                    "--sample_steps", "30",
+                    "--sample_cfg_scale", "4.0",
+                    "--sample_negative", "worst quality, bad anatomy, watermark, jpeg artifact",
+                ]
+
+            rc = self._run_subproc(cmd, FIZGIG_DIR, env, "train")
+            if self._cancel_requested:
+                return self._finish_cancelled()
+            if rc != 0:
+                tail = self.logs[-1] if self.logs else f"Exit code {rc}"
+                raise RuntimeError(f"Fizgig exited ({rc}): {tail[:240]}")
+
+            with self._lock:
+                if self.total_steps > 0:
+                    self.current_step = self.total_steps
+                self.last_activity_ts = time.monotonic()
+
+            if auto_prefix and run_name:
+                self._try_auto_publish(run_name, total_steps, auto_prefix)
+
+            with self._lock:
+                self.status = "completed"
+                self.finished_ts = time.time()
+                self.last_activity_ts = time.monotonic()
+        except Exception as exc:
+            with self._lock:
+                if self._cancel_requested:
+                    self.status = "cancelled"
+                    self.finished_ts = time.time()
+                else:
+                    self.status = "failed"
+                    self.error = str(exc)[:400]
+                    self.finished_ts = time.time()
+                self.last_activity_ts = time.monotonic()
+
+    def _finish_cancelled(self) -> None:
+        with self._lock:
+            self.status = "cancelled"
+            self.finished_ts = time.time()
+            self.last_activity_ts = time.monotonic()
+
     def start(self, payload: TrainStartPayload) -> dict[str, Any]:
         with self._lock:
-            if self.status == "running" and self.proc is not None and self.proc.poll() is None:
+            if self.status == "running" and (self.proc is None or self.proc.poll() is None):
                 raise HTTPException(status_code=409, detail="A training job is already running")
             cfg_dir = TRAIN_WORKSPACE / "configs"
             out_dir = TRAIN_WORKSPACE / "output"
             cfg_dir.mkdir(parents=True, exist_ok=True)
             out_dir.mkdir(parents=True, exist_ok=True)
-            cfg_path = cfg_dir / f"{payload.job_id}.yaml"
-            cfg_path.write_text(payload.config_yaml, encoding="utf-8")
 
-            env = os.environ.copy()
-            env["PYTHONUNBUFFERED"] = "1"
-            env["HF_XET_HIGH_PERFORMANCE"] = "1"
-            env.setdefault("HF_HOME", "/tmp/hf_cache")
+            use_fizgig = (payload.engine or "").lower() == "fizgig" and bool(payload.fizgig_config)
+            if not use_fizgig and len((payload.config_yaml or "").strip()) < 10:
+                raise HTTPException(status_code=400, detail="config_yaml required for ai-toolkit engine")
 
             self.job_id = payload.job_id
             self.run_name = payload.run_name
+            self.engine = "fizgig" if use_fizgig else "aitoolkit"
+            self.steps_per_epoch = int((payload.fizgig_config or {}).get("steps_per_epoch") or 0) if use_fizgig else 0
             self.status = "running"
             self.current_step = 0
             self.total_steps = int(payload.total_steps)
@@ -230,6 +521,25 @@ class _TrainRunner:
             self.auto_published = None
             self.logs.clear()
             self.last_activity_ts = time.monotonic()
+            self.proc = None
+
+            if use_fizgig:
+                t = threading.Thread(
+                    target=self._run_fizgig_pipeline,
+                    args=(payload,),
+                    daemon=True,
+                    name="fizgig-watch",
+                )
+                t.start()
+                return self.snapshot()
+
+            cfg_path = cfg_dir / f"{payload.job_id}.yaml"
+            cfg_path.write_text(payload.config_yaml, encoding="utf-8")
+
+            env = os.environ.copy()
+            env["PYTHONUNBUFFERED"] = "1"
+            env["HF_XET_HIGH_PERFORMANCE"] = "1"
+            env.setdefault("HF_HOME", "/tmp/hf_cache")
 
             run_script = AITK_DIR / "run.py"
             if not run_script.exists():
@@ -308,7 +618,7 @@ class _TrainRunner:
     def _try_auto_publish(self, run_name: str, total_steps: int, hf_prefix: str) -> None:
         try:
             run_dir = TRAIN_WORKSPACE / "output" / run_name
-            ckpts = scan_checkpoints(run_dir, total_steps)
+            ckpts = scan_checkpoints(run_dir, total_steps, steps_per_epoch=self.steps_per_epoch)
             if not ckpts:
                 with self._lock:
                     self.logs.append("[auto-publish] No checkpoints found to upload.")
@@ -344,6 +654,7 @@ class _TrainRunner:
                 loss_val = self.loss
                 started = self.started_ts
                 cur_step = self.current_step
+                spe = self.steps_per_epoch
                 auto_pub = self.auto_published
                 logs_tail = list(self.logs)[-120:]
             if jid:
@@ -357,8 +668,8 @@ class _TrainRunner:
                     "total_steps": total_steps,
                     "loss": loss_val,
                     "elapsed_s": elapsed_s,
-                    "checkpoints": scan_checkpoints(run_dir, total_steps),
-                    "samples": scan_samples(run_dir),
+                    "checkpoints": scan_checkpoints(run_dir, total_steps, steps_per_epoch=spe),
+                    "samples": scan_samples(run_dir, steps_per_epoch=spe),
                     "auto_published": auto_pub,
                     "logs_tail": logs_tail,
                 }
@@ -411,6 +722,7 @@ class _TrainRunner:
                 "status": self.status,
                 "job_id": self.job_id,
                 "run_name": run_name,
+                "engine": self.engine,
                 "current_step": self.current_step,
                 "total_steps": total_steps,
                 "loss": self.loss,
@@ -419,9 +731,10 @@ class _TrainRunner:
                 "auto_published": self.auto_published,
                 "logs_tail": list(self.logs)[-120:],
             }
+            spe = self.steps_per_epoch
         run_dir = TRAIN_WORKSPACE / "output" / run_name if run_name else None
-        data["checkpoints"] = scan_checkpoints(run_dir, total_steps) if run_dir else []
-        data["samples"] = scan_samples(run_dir) if run_dir else []
+        data["checkpoints"] = scan_checkpoints(run_dir, total_steps, steps_per_epoch=spe) if run_dir else []
+        data["samples"] = scan_samples(run_dir, steps_per_epoch=spe) if run_dir else []
         return data
 
 
@@ -539,10 +852,11 @@ def train_status() -> dict[str, Any]:
 def get_sample(run_name: str, filename: str) -> FileResponse:
     rn = _validate_id(run_name, "run_name")
     fn = _validate_filename(filename)
-    path = _resolve_under(TRAIN_WORKSPACE / "output", rn, "samples", fn)
-    if not path.exists() or not path.is_file():
-        raise HTTPException(status_code=404, detail="Sample not found")
-    return FileResponse(path)
+    for folder_name in ("samples", "sample"):
+        path = _resolve_under(TRAIN_WORKSPACE / "output", rn, folder_name, fn)
+        if path.exists() and path.is_file():
+            return FileResponse(path)
+    raise HTTPException(status_code=404, detail="Sample not found")
 
 
 def _upload_checkpoint_to_hf(run_name: str, filename: str, repo_path: str) -> dict[str, Any]:
@@ -591,21 +905,23 @@ def _upload_run_artifacts_to_hf(job_id: str, run_name: str, summary: dict[str, A
 
     api = HfApi(token=token)
     run_dir = _resolve_under(TRAIN_WORKSPACE / "output", run_name)
-    samples_dir = run_dir / "samples"
-    if samples_dir.exists() and samples_dir.is_dir():
-        has_images = any(
-            p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")
-            for p in samples_dir.iterdir()
-        )
-        if has_images:
-            api.upload_folder(
-                folder_path=str(samples_dir),
-                path_in_repo=f"train_runs/{job_id}/samples",
-                repo_id=repo_id,
-                repo_type="model",
-                allow_patterns=["*.jpg", "*.jpeg", "*.png", "*.webp"],
-                commit_message=f"Upload samples for {run_name} ({job_id})",
+    for folder_name in ("samples", "sample"):
+        samples_dir = run_dir / folder_name
+        if samples_dir.exists() and samples_dir.is_dir():
+            has_images = any(
+                p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and not p.name.startswith(".")
+                for p in samples_dir.iterdir()
             )
+            if has_images:
+                api.upload_folder(
+                    folder_path=str(samples_dir),
+                    path_in_repo=f"train_runs/{job_id}/samples",
+                    repo_id=repo_id,
+                    repo_type="model",
+                    allow_patterns=["*.jpg", "*.jpeg", "*.png", "*.webp"],
+                    commit_message=f"Upload samples for {run_name} ({job_id})",
+                )
+                break
     meta_bytes = json.dumps(summary, ensure_ascii=False, indent=2).encode("utf-8")
     api.upload_file(
         path_or_fileobj=io.BytesIO(meta_bytes),

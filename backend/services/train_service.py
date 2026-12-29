@@ -174,6 +174,120 @@ def build_moss_aitoolkit_yaml(
     return yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True)
 
 
+def build_moss_fizgig_config(
+    *,
+    run_name: str,
+    trigger_word: str,
+    dataset_dir: str,
+    image_count: int,
+    base_model_id: str = "OpenMOSS-Team/MOSS-Image-Base",
+    mode: str = "character",
+    steps: int = 1500,
+    save_every: int = 250,
+    sample_every: int = 250,
+    lr: float = 1.4e-4,
+    lora_rank: int = 32,
+    resolution: int = 1024,
+    quantize_type: str = "convrot8",
+    subject_class: str = "",
+) -> dict[str, Any]:
+    """Build verified Fizgig headless CLI config for MOSS-Image LoRA training."""
+    tw = (trigger_word or "ohwx").strip()
+    sc = (subject_class or "").strip()
+    char_prefix = f"{tw}, {sc}" if sc else tw
+    if mode == "style":
+        prompts = [
+            f"{tw}, cozy sunlit coffee shop interior with wooden tables and warm light",
+            f"{tw}, portrait of a young woman standing on a rainy city street at dusk",
+            f"{tw}, scenic mountain lake at golden hour, dramatic reflections",
+        ]
+    else:
+        prompts = [
+            f"{char_prefix}, close-up editorial portrait looking directly at camera, calm natural gaze with subtle closed-mouth smile, wearing a white V-neck blouse with slightly open neckline, soft window daylight, clean neutral wall background, photorealistic",
+            f"{char_prefix}, medium shot at three-quarter angle in a sunlit cafe, wearing a relaxed white linen button-up shirt with top buttons casually unbuttoned showing a subtle open neckline, natural soft expression, shallow depth of field, photorealistic",
+            f"{char_prefix}, full body shot standing outdoors on a quiet sunlit city street, wearing a fitted white square-neck top with subtle low neckline and high-waisted light blue jeans, soft golden hour light, natural candid pose, photorealistic",
+        ]
+
+    num_images = max(1, int(image_count or 1))
+    max_epochs = max(10, min(150, round(int(steps) / num_images)))
+    effective_total_steps = max_epochs * num_images
+    save_every_epochs = max(1, round(int(save_every) / num_images))
+    sample_every_epochs = max(1, round(int(sample_every) / num_images))
+
+    bm = (base_model_id or "OpenMOSS-Team/MOSS-Image-Base").strip()
+    if bm == "OpenMOSS-Team/MOSS-Image-SFT":
+        dit_spec = {
+            "repo_id": "Comfy-Org/MOSS-Image",
+            "filename": "diffusion_models/moss_image_sft_int8_convrot.safetensors",
+            "use_token": False,
+        }
+        preview_dit_spec = None
+        lora_sft = True
+    elif bm.endswith(".safetensors") and bm.count("/") >= 2:
+        parts = bm.split("/")
+        dit_spec = {
+            "repo_id": "/".join(parts[:2]),
+            "filename": "/".join(parts[2:]),
+            "use_token": True,
+        }
+        preview_dit_spec = None
+        lora_sft = True
+    else:
+        dit_spec = {
+            "repo_id": "Comfy-Org/MOSS-Image",
+            "filename": "diffusion_models/moss_image_base_bf16.safetensors",
+            "use_token": False,
+        }
+        preview_dit_spec = {
+            "repo_id": "Comfy-Org/MOSS-Image",
+            "filename": "diffusion_models/moss_image_sft_int8_convrot.safetensors",
+            "use_token": False,
+        }
+        lora_sft = False
+
+    is_char = mode != "style"
+    return {
+        "engine": "fizgig",
+        "run_name": run_name,
+        "dataset_dir": dataset_dir,
+        "steps_per_epoch": num_images,
+        "max_epochs": max_epochs,
+        "total_steps": effective_total_steps,
+        "save_every_epochs": save_every_epochs,
+        "sample_every_epochs": sample_every_epochs,
+        "lr": float(lr if not is_char else 1.4e-4),
+        "lora_rank": int(lora_rank),
+        "resolution": int(resolution),
+        "precision": "bf16" if quantize_type == "" else "auto",
+        "optimizer_type": "muon" if is_char else "came",
+        "optimizer_args": (
+            "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5"
+            if is_char
+            else ""
+        ),
+        "adaptive_lr": is_char,
+        "adaptive_lr_min": 1e-4,
+        "adaptive_lr_max": 2e-4,
+        "ema_decay": 0.98 if is_char else 0.0,
+        "lownoise_pct": "11:7:40:8:3",
+        "lora_sft": lora_sft,
+        "face_boost": bool(is_char and int(resolution) >= 896),
+        "dit": dit_spec,
+        "preview_dit": preview_dit_spec,
+        "vae": {
+            "repo_id": "Comfy-Org/MOSS-Image",
+            "filename": "vae/flux2-vae_small.safetensors",
+            "use_token": False,
+        },
+        "text_encoder": {
+            "repo_id": "Comfy-Org/MOSS-Image",
+            "filename": "text_encoders/qwen3.5_9b_int8_convrot.safetensors",
+            "use_token": False,
+        },
+        "prompts": prompts,
+    }
+
+
 def _decorate_samples(job_id: str, raw_samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
     decorated: list[dict[str, Any]] = []
     for grp in raw_samples or []:
@@ -342,14 +456,34 @@ def start_train_job(
                 subject_class=(req.subject_class or ds.get("subject_class") or "").strip(),
             )
 
+            fizgig_cfg = build_moss_fizgig_config(
+                run_name=lora_name,
+                trigger_word=ds["trigger_word"],
+                dataset_dir=dataset_dir,
+                image_count=int(exported["image_count"]),
+                base_model_id=req.base_model_id,
+                mode=req.mode,
+                steps=req.steps,
+                save_every=req.save_every,
+                sample_every=req.sample_every,
+                lr=req.lr,
+                lora_rank=req.lora_rank,
+                resolution=req.resolution,
+                quantize_type=req.quantize_type,
+                subject_class=(req.subject_class or ds.get("subject_class") or "").strip(),
+            )
+            effective_total_steps = int(fizgig_cfg["total_steps"])
+
             r_st = http.post(
                 f"{agent_url}/train/start",
                 headers=headers,
                 json={
                     "job_id": job_id,
                     "run_name": lora_name,
+                    "engine": "fizgig",
+                    "fizgig_config": fizgig_cfg,
                     "config_yaml": cfg_yaml,
-                    "total_steps": req.steps,
+                    "total_steps": effective_total_steps,
                     "auto_publish_hf_prefix": (
                         f"loras/{lora_name}"
                         if (settings.hf_private_repo and settings.hf_token)
@@ -359,7 +493,13 @@ def start_train_job(
             )
             r_st.raise_for_status()
 
-        updated = update_train_job(settings.db_path, job_id, status="running", error=None) or job
+        updated = update_train_job(
+            settings.db_path,
+            job_id,
+            status="running",
+            steps=effective_total_steps,
+            error=None,
+        ) or job
         return {
             **updated,
             "logs_tail": [],

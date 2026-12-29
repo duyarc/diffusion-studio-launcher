@@ -59,6 +59,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _POD_AGENT_FILE = _PROJECT_ROOT / "pod" / "agent.py"
 _TRAIN_AGENT_FILE = _PROJECT_ROOT / "pod" / "train_agent.py"
 _REFRESH_NODE_FILE = _PROJECT_ROOT / "pod" / "comfy_refresh_node" / "__init__.py"
+_LAUNCH_LOCK = threading.Lock()
 
 KRITA_COMMON_MODELS: list[dict[str, Any]] = [
     {
@@ -257,6 +258,47 @@ exec "$PY" -m uvicorn train_agent:app --app-dir /tmp/studio-train-agent --host 0
 """
 
 
+_FIZGIG_BOOT_SCRIPT = r"""set -euo pipefail
+export HF_XET_HIGH_PERFORMANCE=1
+export HF_HOME=/tmp/hf_cache
+export TRAIN_WORKSPACE=/tmp/train_workspace
+export FIZGIG_DIR=/opt/Fizgig
+export TRAIN_ENGINE=fizgig
+
+if [ "${USE_NETWORK_VOLUME:-0}" = "1" ] && [ -d "${NETWORK_VOLUME_PATH:-/workspace}" ]; then
+  export HF_HOME="${NETWORK_VOLUME_PATH:-/workspace}/hf_cache"
+fi
+
+if [ ! -f "$FIZGIG_DIR/src/fizgig/families/train.py" ]; then
+  echo "[fizgig-boot] Cloning shootthesound/Fizgig into $FIZGIG_DIR..."
+  git clone --depth 1 https://github.com/shootthesound/Fizgig.git "$FIZGIG_DIR"
+else
+  echo "[fizgig-boot] Updating Fizgig..."
+  timeout 45 git -C "$FIZGIG_DIR" pull --ff-only || true
+fi
+
+PY=""
+for cand in /opt/venv/bin/python "$FIZGIG_DIR/venv/bin/python" /usr/local/bin/python3 python3 python; do
+  if command -v "$cand" >/dev/null 2>&1 || [ -x "$cand" ]; then
+    if "$cand" -c "import torch" >/dev/null 2>&1; then PY="$cand"; break; fi
+  fi
+done
+if [ -z "$PY" ]; then PY="$(command -v python3 || command -v python)"; fi
+echo "[fizgig-boot] PY=$PY"
+
+mkdir -p /tmp/studio-train-agent "$HF_HOME" "$TRAIN_WORKSPACE/datasets" "$TRAIN_WORKSPACE/configs" "$TRAIN_WORKSPACE/output" "$TRAIN_WORKSPACE/models"
+"$PY" -c 'import base64, os, pathlib; pathlib.Path("/tmp/studio-train-agent/train_agent.py").write_bytes(base64.b64decode(os.environ["TRAIN_AGENT_B64"]))'
+
+if ! "$PY" -c "import fastapi, uvicorn, multipart, yaml, huggingface_hub, hf_xet" >/dev/null 2>&1; then
+  echo "[fizgig-boot] Installing lightweight train agent deps..."
+  "$PY" -m pip install -q --no-cache-dir --timeout 30 --retries 2 fastapi uvicorn python-multipart pyyaml "huggingface_hub>=0.29" hf-xet
+fi
+
+echo "[fizgig-boot] Starting Fizgig Training Agent on :8189..."
+exec "$PY" -m uvicorn train_agent:app --app-dir /tmp/studio-train-agent --host 0.0.0.0 --port 8189
+"""
+
+
 def _is_official_runpod_comfy_image(image: str) -> bool:
     low = (image or "").strip().lower()
     return low.startswith("runpod/comfyui") or low.startswith("docker.io/runpod/comfyui")
@@ -264,11 +306,12 @@ def _is_official_runpod_comfy_image(image: str) -> bool:
 
 def _is_train_image(image: str) -> bool:
     low = (image or "").strip().lower()
-    return "aitoolkit" in low or "ai-toolkit" in low
+    return "fizgig" in low or "aitoolkit" in low or "ai-toolkit" in low
 
 
 def _build_train_boot_injection(
     *,
+    image: str = "",
     network_volume_path: str | None = None,
 ) -> tuple[dict[str, str], list[str], list[str]]:
     agent_b64 = base64.b64encode(_TRAIN_AGENT_FILE.read_bytes()).decode("ascii")
@@ -276,7 +319,8 @@ def _build_train_boot_injection(
     if network_volume_path and network_volume_path.strip():
         env_extra["USE_NETWORK_VOLUME"] = "1"
         env_extra["NETWORK_VOLUME_PATH"] = network_volume_path.strip()
-    return env_extra, ["/bin/bash", "-c"], [_TRAIN_BOOT_SCRIPT]
+    script = _FIZGIG_BOOT_SCRIPT if "fizgig" in (image or "").lower() else _TRAIN_BOOT_SCRIPT
+    return env_extra, ["/bin/bash", "-c"], [script]
 
 
 def _build_fast_boot_injection(
@@ -501,173 +545,203 @@ def launch_pod_session(
         else include_krita_common
     )
 
-    agent_token = secrets.token_urlsafe(24)
-    now_dt = datetime.now(timezone.utc)
-    stop_at = (now_dt + timedelta(minutes=auto_stop_min)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    want_train = _is_train_image(image) or ("train" in pod_name.lower())
+    with _LAUNCH_LOCK:
+        existing_active = list_pod_sessions(settings.db_path, active_only=True, limit=50)
+        reusable = None
+        for s in existing_active:
+            if s.get("status") in ("terminated", "stopped", "error"):
+                continue
+            s_is_train = "train" in str(s.get("name") or "").lower()
+            if want_train and s_is_train:
+                reusable = s
+                break
+            if (
+                (not want_train)
+                and (not s_is_train)
+                and s.get("preset_id") == preset["id"]
+                and s.get("name") == pod_name
+            ):
+                reusable = s
+                break
+        if reusable is not None:
+            out = _strip_secret_session(reusable)
+            out["reused"] = True
+            out["fallback_used"] = False
+            out["requested_gpu_id"] = primary_gpu
+            out["requested_cloud"] = primary_cloud
+            out["fallback_message"] = None
+            return out
 
-    env: dict[str, str] = {
-        "POD_AGENT_TOKEN": agent_token,
-        "HF_XET_HIGH_PERFORMANCE": "1",
-    }
-    if settings.civitai_api_key:
-        env["CIVITAI_API_KEY"] = settings.civitai_api_key
-    if settings.hf_token:
-        env["HF_TOKEN"] = settings.hf_token
-    if settings.hf_private_repo:
-        env["HF_PRIVATE_REPO"] = settings.hf_private_repo
+        agent_token = secrets.token_urlsafe(24)
+        now_dt = datetime.now(timezone.utc)
+        stop_at = (now_dt + timedelta(minutes=auto_stop_min)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    client = runpod_client or RunPodClient(settings.runpod_api_key, settings.runpod_api_base)
-    entrypoint: list[str] | None = None
-    cmd: list[str] | None = None
-    if _is_train_image(image):
-        tb_env, entrypoint, cmd = _build_train_boot_injection(
-            network_volume_path=(net_vol_path if net_vol_id else None),
-        )
-        env.update(tb_env)
-    else:
-        manifest = build_bootstrap_manifest(
-            preset,
-            loras,
-            hf_private_repo=settings.hf_private_repo,
-            mirror_to_hf_private=request.mirror_to_hf_private,
-            include_krita_common=include_krita_common,
-        )
-        env["BOOTSTRAP_MANIFEST_B64"] = base64.b64encode(json.dumps(manifest).encode("utf-8")).decode("ascii")
-        if _is_official_runpod_comfy_image(image):
-            fb_env, entrypoint, cmd = _build_fast_boot_injection(
-                include_krita_nodes=include_krita_nodes,
+        env: dict[str, str] = {
+            "POD_AGENT_TOKEN": agent_token,
+            "HF_XET_HIGH_PERFORMANCE": "1",
+        }
+        if settings.civitai_api_key:
+            env["CIVITAI_API_KEY"] = settings.civitai_api_key
+        if settings.hf_token:
+            env["HF_TOKEN"] = settings.hf_token
+        if settings.hf_private_repo:
+            env["HF_PRIVATE_REPO"] = settings.hf_private_repo
+
+        client = runpod_client or RunPodClient(settings.runpod_api_key, settings.runpod_api_base)
+        entrypoint: list[str] | None = None
+        cmd: list[str] | None = None
+        if _is_train_image(image):
+            tb_env, entrypoint, cmd = _build_train_boot_injection(
+                image=image,
                 network_volume_path=(net_vol_path if net_vol_id else None),
             )
-            env.update(fb_env)
-
-    tried: list[dict[str, Any]] = []
-    created: dict[str, Any] | None = None
-    chosen_gpu = primary_gpu
-    chosen_cloud = primary_cloud
-    chosen_rate = estimate_hourly_rate(primary_gpu, primary_cloud)
-    fallback_used = False
-    fallback_message: str | None = None
-
-    try:
-        created = client.create_pod(
-            name=pod_name,
-            image=image,
-            gpu_id=primary_gpu,
-            cloud=primary_cloud,
-            disk_gb=disk_gb,
-            stop_at=stop_at,
-            env=env,
-            entrypoint=entrypoint,
-            cmd=cmd,
-            network_volume_id=net_vol_id,
-            network_volume_mount_path=net_vol_path,
-            datacenter_ids=datacenter_ids,
-        )
-    except RunPodError as primary_exc:
-        if not is_gpu_unavailable_error(primary_exc):
-            raise
-        tried.append(
-            {
-                "gpu_id": primary_gpu,
-                "cloud": primary_cloud,
-                "price_per_hr": chosen_rate,
-                "error": primary_exc.message,
-            }
-        )
-        min_vram = max(24, int(preset.get("estimated_vram_gb") or 24))
-        available = fetch_available_gpus(
-            min_vram_gb=min_vram,
-            nvidia_only=True,
-            refresh=True,
-            transport=graphql_transport,
-        )
-        allow_fallback = request.auto_fallback and (not net_vol_id or bool(dc_id))
-        if allow_fallback:
-            candidates = [
-                g
-                for g in available
-                if (g["gpu_id"], g["cloud"]) != (primary_gpu, primary_cloud)
-                and not g.get("is_mig")
-                and g["stock_status"] != "Unknown"
-                and (primary_cloud != "SECURE" or g["cloud"] == "SECURE")
-                and float(g["price_per_hr"]) <= float(request.max_fallback_price_usd)
-            ][:4]
-            for cand in candidates:
-                try:
-                    created = client.create_pod(
-                        name=pod_name,
-                        image=image,
-                        gpu_id=cand["gpu_id"],
-                        cloud=cand["cloud"],
-                        disk_gb=disk_gb,
-                        stop_at=stop_at,
-                        env=env,
-                        entrypoint=entrypoint,
-                        cmd=cmd,
-                        network_volume_id=net_vol_id,
-                        network_volume_mount_path=net_vol_path,
-                        datacenter_ids=datacenter_ids,
-                    )
-                    chosen_gpu = cand["gpu_id"]
-                    chosen_cloud = cand["cloud"]
-                    chosen_rate = float(cand["price_per_hr"])
-                    fallback_used = True
-                    fallback_message = (
-                        f"{primary_gpu} ({primary_cloud}) đang hết máy — "
-                        f"đã tự chuyển sang {chosen_gpu} ({chosen_cloud}) · ${chosen_rate:.2f}/h."
-                    )
-                    break
-                except RunPodError as fb_exc:
-                    if not is_gpu_unavailable_error(fb_exc):
-                        raise
-                    tried.append(
-                        {
-                            "gpu_id": cand["gpu_id"],
-                            "cloud": cand["cloud"],
-                            "price_per_hr": float(cand["price_per_hr"]),
-                            "error": fb_exc.message,
-                        }
-                    )
-
-        if created is None:
-            msg = (
-                f"Không tạo được {primary_gpu} ({primary_cloud})"
-                + (" và các GPU auto-fallback trong ngưỡng giá." if request.auto_fallback else ".")
-                + " Hãy chọn một GPU đang còn trống bên dưới."
+            env.update(tb_env)
+        else:
+            manifest = build_bootstrap_manifest(
+                preset,
+                loras,
+                hf_private_repo=settings.hf_private_repo,
+                mirror_to_hf_private=request.mirror_to_hf_private,
+                include_krita_common=include_krita_common,
             )
-            raise NoGpuAvailableError(msg, tried=tried, available_gpus=available)
+            env["BOOTSTRAP_MANIFEST_B64"] = base64.b64encode(json.dumps(manifest).encode("utf-8")).decode("ascii")
+            if _is_official_runpod_comfy_image(image):
+                fb_env, entrypoint, cmd = _build_fast_boot_injection(
+                    include_krita_nodes=include_krita_nodes,
+                    network_volume_path=(net_vol_path if net_vol_id else None),
+                )
+                env.update(fb_env)
 
-    pod_id = str(created.get("id") or "")
-    if not pod_id:
-        raise RuntimeError(f"RunPod did not return a pod id: {created}")
+        tried: list[dict[str, Any]] = []
+        created: dict[str, Any] | None = None
+        chosen_gpu = primary_gpu
+        chosen_cloud = primary_cloud
+        chosen_rate = estimate_hourly_rate(primary_gpu, primary_cloud)
+        fallback_used = False
+        fallback_message: str | None = None
 
-    comfy_url, agent_url = build_proxy_urls(pod_id)
-    now_iso = now_dt.isoformat()
-    session = create_pod_session(
-        settings.db_path,
-        {
-            "pod_id": pod_id,
-            "name": pod_name,
-            "gpu_id": chosen_gpu,
-            "cloud": chosen_cloud,
-            "hourly_rate_usd": chosen_rate,
-            "preset_id": preset["id"],
-            "preset_name": preset["name"],
-            "agent_token": agent_token,
-            "comfy_url": comfy_url,
-            "agent_url": agent_url,
-            "status": str(created.get("desiredStatus") or created.get("status") or "RUNNING").lower(),
-            "disk_gb": disk_gb,
-            "auto_stop_at": stop_at,
-            "idle_terminate_minutes": idle_min,
-            "bootstrap_job_id": None,
-            "created_at": now_iso,
-            "terminated_at": None,
-            "estimated_cost_usd": 0.0,
-            "last_activity_at": now_iso,
-        },
-    )
+        try:
+            created = client.create_pod(
+                name=pod_name,
+                image=image,
+                gpu_id=primary_gpu,
+                cloud=primary_cloud,
+                disk_gb=disk_gb,
+                stop_at=stop_at,
+                env=env,
+                entrypoint=entrypoint,
+                cmd=cmd,
+                network_volume_id=net_vol_id,
+                network_volume_mount_path=net_vol_path,
+                datacenter_ids=datacenter_ids,
+            )
+        except RunPodError as primary_exc:
+            if not is_gpu_unavailable_error(primary_exc):
+                raise
+            tried.append(
+                {
+                    "gpu_id": primary_gpu,
+                    "cloud": primary_cloud,
+                    "price_per_hr": chosen_rate,
+                    "error": primary_exc.message,
+                }
+            )
+            min_vram = max(24, int(preset.get("estimated_vram_gb") or 24))
+            available = fetch_available_gpus(
+                min_vram_gb=min_vram,
+                nvidia_only=True,
+                refresh=True,
+                transport=graphql_transport,
+            )
+            allow_fallback = request.auto_fallback and (not net_vol_id or bool(dc_id))
+            if allow_fallback:
+                candidates = [
+                    g
+                    for g in available
+                    if (g["gpu_id"], g["cloud"]) != (primary_gpu, primary_cloud)
+                    and not g.get("is_mig")
+                    and g["stock_status"] != "Unknown"
+                    and (primary_cloud != "SECURE" or g["cloud"] == "SECURE")
+                    and float(g["price_per_hr"]) <= float(request.max_fallback_price_usd)
+                ][:4]
+                for cand in candidates:
+                    try:
+                        created = client.create_pod(
+                            name=pod_name,
+                            image=image,
+                            gpu_id=cand["gpu_id"],
+                            cloud=cand["cloud"],
+                            disk_gb=disk_gb,
+                            stop_at=stop_at,
+                            env=env,
+                            entrypoint=entrypoint,
+                            cmd=cmd,
+                            network_volume_id=net_vol_id,
+                            network_volume_mount_path=net_vol_path,
+                            datacenter_ids=datacenter_ids,
+                        )
+                        chosen_gpu = cand["gpu_id"]
+                        chosen_cloud = cand["cloud"]
+                        chosen_rate = float(cand["price_per_hr"])
+                        fallback_used = True
+                        fallback_message = (
+                            f"{primary_gpu} ({primary_cloud}) đang hết máy — "
+                            f"đã tự chuyển sang {chosen_gpu} ({chosen_cloud}) · ${chosen_rate:.2f}/h."
+                        )
+                        break
+                    except RunPodError as fb_exc:
+                        if not is_gpu_unavailable_error(fb_exc):
+                            raise
+                        tried.append(
+                            {
+                                "gpu_id": cand["gpu_id"],
+                                "cloud": cand["cloud"],
+                                "price_per_hr": float(cand["price_per_hr"]),
+                                "error": fb_exc.message,
+                            }
+                        )
+
+            if created is None:
+                msg = (
+                    f"Không tạo được {primary_gpu} ({primary_cloud})"
+                    + (" và các GPU auto-fallback trong ngưỡng giá." if request.auto_fallback else ".")
+                    + " Hãy chọn một GPU đang còn trống bên dưới."
+                )
+                raise NoGpuAvailableError(msg, tried=tried, available_gpus=available)
+
+        pod_id = str(created.get("id") or "")
+        if not pod_id:
+            raise RuntimeError(f"RunPod did not return a pod id: {created}")
+
+        comfy_url, agent_url = build_proxy_urls(pod_id)
+        now_iso = now_dt.isoformat()
+        session = create_pod_session(
+            settings.db_path,
+            {
+                "pod_id": pod_id,
+                "name": pod_name,
+                "gpu_id": chosen_gpu,
+                "cloud": chosen_cloud,
+                "hourly_rate_usd": chosen_rate,
+                "preset_id": preset["id"],
+                "preset_name": preset["name"],
+                "agent_token": agent_token,
+                "comfy_url": comfy_url,
+                "agent_url": agent_url,
+                "status": str(created.get("desiredStatus") or created.get("status") or "RUNNING").lower(),
+                "disk_gb": disk_gb,
+                "auto_stop_at": stop_at,
+                "idle_terminate_minutes": idle_min,
+                "bootstrap_job_id": None,
+                "created_at": now_iso,
+                "terminated_at": None,
+                "estimated_cost_usd": 0.0,
+                "last_activity_at": now_iso,
+            },
+        )
     out = _strip_secret_session(session)
+    out["reused"] = False
     out["fallback_used"] = fallback_used
     out["requested_gpu_id"] = primary_gpu
     out["requested_cloud"] = primary_cloud
@@ -794,6 +868,15 @@ def get_pod_live_status(
             f"Container đang crash-loop ({restart_count} lần restart — node GPU có thể bị lỗi CUDA/driver). "
             "Hãy Terminate và chọn GPU khác hoặc chuyển sang SECURE Cloud."
         )
+
+    latest_row = get_pod_session(settings.db_path, pod_id)
+    if latest_row and latest_row.get("status") in ("terminated", "stopped"):
+        return {
+            "session": _strip_secret_session(latest_row),
+            "stage": latest_row["status"],
+            "runpod_status": latest_row["status"].upper(),
+            "elapsed_seconds": elapsed_s,
+        }
 
     cost_usd = _compute_cost_usd(session, now_dt=now_dt)
     updates: dict[str, Any] = {"estimated_cost_usd": cost_usd, "status": stage}

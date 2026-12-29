@@ -1956,10 +1956,10 @@
           </div>
 
           <div class="field">
-            <label>Chế độ train <i class="tip" tabindex="0" data-tip="Nhân vật khóa nét mặt mịn (1500 step, lr 0.00015 cosine, bucket 768/1024, rank 32). Phong cách cần nhiều bước hơn (1800 step, lr 0.00015 cosine, rank 32).">i</i></label>
+            <label>Chế độ train <i class="tip" tabindex="0" data-tip="Engine Fizgig (MOSS-Image Base): Nhân vật dùng Muon Adaptive 1e-4–2e-4, EMA 0.98, Clean-end Slide 11%→40%, Face Boost 9×, đủ 42 block, sample trên SFT. Phong cách dùng CAME 5e-5.">i</i></label>
             <div class="radio-group">
               <label class="radio-row"><input type="radio" name="tr-mode" value="character" checked onchange="onTrainModeChange()" /> <span>Nhân vật · 1500 step</span></label>
-              <label class="radio-row"><input type="radio" name="tr-mode" value="style" onchange="onTrainModeChange()" /> <span>Phong cách · 1800 step</span></label>
+              <label class="radio-row"><input type="radio" name="tr-mode" value="style" onchange="onTrainModeChange()" /> <span>Phong cách · 1500 step</span></label>
             </div>
           </div>
 
@@ -1978,7 +1978,7 @@
             <div class="grid-2">
               <div class="field">
                 <label for="tr-lr">Learning rate</label>
-                <input id="tr-lr" class="mono" type="number" step="0.00001" min="0.00001" max="0.005" value="0.00015" />
+                <input id="tr-lr" class="mono" type="number" step="0.00001" min="0.00001" max="0.005" value="0.00014" />
               </div>
               <div class="field">
                 <label for="tr-rank">LoRA Rank</label>
@@ -1997,11 +1997,11 @@
                 </select>
               </div>
               <div class="field">
-                <label for="tr-quant">Quantize</label>
+                <label for="tr-quant">Precision</label>
                 <select id="tr-quant">
-                  <option value="convrot8" selected>convrot8 (chuẩn MOSS)</option>
-                  <option value="qfloat8">qfloat8</option>
-                  <option value="">bf16 (tắt)</option>
+                  <option value="convrot8" selected>Auto (tối ưu VRAM)</option>
+                  <option value="qfloat8">Auto (int8)</option>
+                  <option value="">bf16 (full 16-bit)</option>
                 </select>
               </div>
             </div>
@@ -2269,6 +2269,7 @@
       </div>
     </div>
     <div class="drawer-body">
+      <div id="dr-multipod-alert" class="banner err" style="display:none;margin-bottom:10px;"></div>
       <div id="pod-error-banner" class="banner err"></div>
 
       <div class="stages">
@@ -2514,6 +2515,7 @@
       lastResolved: null,
       modalSelectedLoras: new Set(),
       pendingLaunchTemplateId: null,
+      launchingPod: false,
       datasets: [],
       currentDatasetId: null,
       currentDataset: null,
@@ -2872,12 +2874,17 @@
     // Launching
     async function launchTemplate(templateId, override = null, opts = {}) {
       closeAllMenus();
+      if (state.launchingPod) {
+        showToast("Đang tạo Pod, vui lòng chờ...", true);
+        return null;
+      }
       const tpl = state.templates.find((x) => x.id === templateId);
       if (!tpl) {
         showToast("Không tìm thấy Template.", true);
         return null;
       }
       state.pendingLaunchTemplateId = templateId;
+      state.launchingPod = true;
       $("fallback-banner").style.display = "none";
       const stayOnTab = !!opts.stayOnTab;
       const openDrawer = opts.openDrawer !== undefined ? !!opts.openDrawer : !stayOnTab;
@@ -2910,9 +2917,11 @@
           });
         }
         state.activePodId = sess.pod_id;
-        state.activePodStage = "provisioning";
+        state.activePodStage = sess.status === "ready" ? "ready" : "provisioning";
         $("avail-panel").style.display = "none";
-        if (sess.fallback_used && sess.fallback_message) {
+        if (sess.reused) {
+          showToast(`Đang dùng lại Pod ${sess.pod_id} đang bật.`);
+        } else if (sess.fallback_used && sess.fallback_message) {
           const fb = $("fallback-banner");
           fb.style.display = "block";
           fb.textContent = sess.fallback_message;
@@ -2941,6 +2950,8 @@
         }
         showToast(e.message, true);
         return null;
+      } finally {
+        state.launchingPod = false;
       }
     }
 
@@ -3043,10 +3054,59 @@
     function shortPodLabel(rawName, presetName) {
       const full = formatPodDisplayName(rawName, presetName);
       return full
+        .replace(/Train\s*·\s*Fizgig\s+/i, "Train ")
         .replace(/Train\s*·\s*AI-Toolkit\s+/i, "Train ")
         .replace(/Dataset\s*·\s*FLUX\.2\s+/i, "Dataset ")
         .replace(/Studio\s*·\s*MOSS-Image/i, "Studio MOSS")
         .replace(/Krita\s*·\s*Full Nodes/i, "Krita Full");
+    }
+
+    function getActivePodsList() {
+      const byId = new Map();
+      for (const s of state.sessions || []) {
+        if (!s?.pod_id || ["terminated", "stopped", "error"].includes(s.status)) continue;
+        byId.set(s.pod_id, {
+          pod_id: s.pod_id,
+          name: formatPodDisplayName(s.name, s.preset_name),
+          gpu: shortGpu(s.gpu_id),
+          rate: Number(s.hourly_rate_usd || 0),
+          status: s.status,
+        });
+      }
+      for (const p of state.remotePods || []) {
+        if (!p?.pod_id || ["EXITED", "STOPPED", "TERMINATED", "DELETED"].includes(p.status)) continue;
+        if (!byId.has(p.pod_id)) {
+          byId.set(p.pod_id, {
+            pod_id: p.pod_id,
+            name: formatPodDisplayName(p.name, null),
+            gpu: shortGpu(p.gpu_id),
+            rate: Number(p.cost_per_hr || 0),
+            status: String(p.status || "").toLowerCase(),
+          });
+        }
+      }
+      return Array.from(byId.values());
+    }
+
+    function renderMultiPodAlert() {
+      const box = $("dr-multipod-alert");
+      if (!box) return;
+      const pods = getActivePodsList();
+      if (pods.length <= 1) {
+        box.style.display = "none";
+        box.innerHTML = "";
+        return;
+      }
+      box.style.display = "block";
+      box.innerHTML = `
+        <div style="font-weight:600;margin-bottom:6px;">Cảnh báo: đang có ${pods.length} Pod cùng chạy!</div>
+        ${pods.map((p) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;font-size:12px;">
+            <span class="mono" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.pod_id)} · ${esc(p.gpu)}${p.rate ? ` ($${p.rate.toFixed(2)}/h)` : ""}</span>
+            <button type="button" class="btn-danger-ghost btn-sm" style="padding:2px 8px;font-size:11px;flex-shrink:0;" onclick="terminatePodById('${esc(p.pod_id)}')">Dừng</button>
+          </div>
+        `).join("")}
+      `;
     }
 
     function updateTopBarPod(live) {
@@ -3054,7 +3114,19 @@
       const stopBtn = $("btn-drawer-stop");
       const prevStage = state.activePodStage;
       state.activePodStage = live ? live.stage : null;
+      renderMultiPodAlert();
       if (!live) {
+        const livePods = getActivePodsList();
+        if (livePods.length > 0) {
+          chip.style.display = "inline-flex";
+          chip.className = "pod-status-btn" + (livePods.length > 1 ? " err" : "");
+          $("active-chip-indicator").innerHTML = `<span class="pod-beacon ${livePods.length > 1 ? "err" : "warn"}"></span>`;
+          $("active-chip-name").textContent = livePods.length > 1 ? `${livePods.length} pod!` : livePods[0].name;
+          $("active-chip-timer").style.display = "none";
+          $("active-chip-stage").style.display = "none";
+          $("active-chip-cost-wrap").textContent = "";
+          return;
+        }
         chip.style.display = "none";
         if (stopBtn) stopBtn.style.display = "none";
         $("btn-open-comfy").disabled = true;
@@ -3064,12 +3136,14 @@
         return;
       }
       const sess = live.session || {};
+      const livePods = getActivePodsList();
+      const multiPod = livePods.length > 1;
       const isBooting = !live.error && ["provisioning", "syncing_models", "starting_comfy"].includes(live.stage);
-      const stateCls = live.error ? "err" : (isBooting ? "warn" : "ok");
+      const stateCls = (live.error || multiPod) ? "err" : (isBooting ? "warn" : "ok");
       chip.style.display = "inline-flex";
       if (stopBtn) stopBtn.style.display = "inline-flex";
       chip.className = "pod-status-btn" + (stateCls === "err" ? " err" : "");
-      $("active-chip-indicator").innerHTML = isBooting
+      $("active-chip-indicator").innerHTML = isBooting && !multiPod
         ? POD_MATRIX_HTML
         : `<span class="pod-beacon ${stateCls}"></span>`;
       $("active-chip-name").textContent = shortPodLabel(sess.name, sess.preset_name);
@@ -3086,7 +3160,8 @@
 
       const stageEl = $("active-chip-stage");
       let stageTxt = "";
-      if (live.error) stageTxt = "Lỗi";
+      if (multiPod) stageTxt = `⚠ ${livePods.length} pod!`;
+      else if (live.error) stageTxt = "Lỗi";
       else if (isBooting) stageTxt = STAGE_LABELS_VI[live.stage] || live.stage;
       if (stageTxt) {
         stageEl.style.display = "inline";
@@ -3463,6 +3538,7 @@
     // Pods & Cost
     async function loadAllPods() {
       await Promise.all([loadRemotePods(), loadSessions()]);
+      renderMultiPodAlert();
     }
     async function loadRemotePods() {
       try {
@@ -5469,8 +5545,11 @@
       if (!sel) return;
       const prev = sel.value;
       const hfRepo = (state.health?.hf_private_repo || "").trim();
-      const opts = [];
-      const seen = new Set();
+      const opts = [
+        { value: "OpenMOSS-Team/MOSS-Image-Base", label: "MOSS-Image Base (Khuyên dùng · Fizgig)" },
+        { value: "OpenMOSS-Team/MOSS-Image-SFT", label: "MOSS-Image SFT (không khuyên dùng)" },
+      ];
+      const seen = new Set(opts.map((o) => o.value));
       if (hfRepo) {
         for (const p of state.presets || []) {
           if (!String(p.base_model || "").toLowerCase().includes("moss")) continue;
@@ -5479,11 +5558,9 @@
           const val = `${hfRepo}/${String(dm.mirrored_hf_path).replace(/^\/+/, "")}`;
           if (seen.has(val)) continue;
           seen.add(val);
-          opts.push({ value: val, label: `${p.name} (HF)` });
+          opts.push({ value: val, label: `${p.name} (HF · SFT)` });
         }
       }
-      opts.push({ value: "OpenMOSS-Team/MOSS-Image-SFT", label: "MOSS-Image SFT" });
-      opts.push({ value: "OpenMOSS-Team/MOSS-Image-Base", label: "MOSS-Image Base" });
       sel.innerHTML = opts.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join("");
       if (prev && opts.some((o) => o.value === prev)) sel.value = prev;
       else sel.value = opts[0].value;
@@ -5519,14 +5596,14 @@
     function onTrainModeChange() {
       const mode = document.querySelector('input[name="tr-mode"]:checked')?.value || "character";
       if (mode === "style") {
-        $("tr-steps").value = 1800;
+        $("tr-steps").value = 1500;
         $("tr-every").value = 300;
-        $("tr-lr").value = "0.00015";
-        $("tr-rank").value = "32";
+        $("tr-lr").value = "0.00005";
+        $("tr-rank").value = "16";
       } else {
         $("tr-steps").value = 1500;
         $("tr-every").value = 250;
-        $("tr-lr").value = "0.00015";
+        $("tr-lr").value = "0.00014";
         $("tr-rank").value = "32";
       }
     }
@@ -5758,7 +5835,7 @@
       if (state.pendingAutoTrain) {
         state.pendingAutoTrain = null;
         renderTrainView();
-        showToast("Đã huỷ chờ bật máy Train.");
+        showToast("Đã huỷ chờ train (Pod vẫn đang chạy — mở thanh Pod ở góc trên để tắt nếu không dùng).");
         return;
       }
       const datasetId = $("tr-dataset").value;
@@ -5773,15 +5850,18 @@
         lora_name: loraName,
         base_model_id: $("tr-base-model").value,
         mode: document.querySelector('input[name="tr-mode"]:checked')?.value || "character",
-        steps: Number($("tr-steps").value || 1200),
-        save_every: Number($("tr-every").value || 200),
-        sample_every: Number($("tr-every").value || 200),
-        lr: Number($("tr-lr").value || 0.0001),
-        lora_rank: Number($("tr-rank").value || 16),
+        steps: Number($("tr-steps").value || 1500),
+        save_every: Number($("tr-every").value || 250),
+        sample_every: Number($("tr-every").value || 250),
+        lr: Number($("tr-lr").value || 0.00014),
+        lora_rank: Number($("tr-rank").value || 32),
         resolution: Number($("tr-res").value || 1024),
         quantize_type: $("tr-quant").value,
       };
 
+      if (!state.launchingPod) {
+        try { await loadSessions(); } catch {}
+      }
       const activeTrainSess = state.sessions.find(
         (s) => !["terminated", "stopped", "error"].includes(s.status) && String(s.name || "").toLowerCase().includes("train")
       );
@@ -6254,7 +6334,7 @@
       if (state.pendingAutoStudio) {
         state.pendingAutoStudio = null;
         renderStudioProgress();
-        showToast("Đã huỷ chờ tạo ảnh.");
+        showToast("Đã huỷ chờ tạo ảnh (Pod vẫn đang chạy — mở thanh Pod ở góc trên để tắt nếu không dùng).");
         return;
       }
       const prompt = $("st-prompt").value.trim();
@@ -6285,6 +6365,9 @@
         mask_image_b64: state.studioMode === "edit" ? state.studioMaskB64 : null,
       };
 
+      if (!state.launchingPod) {
+        try { await loadSessions(); } catch {}
+      }
       const needEdit = state.studioMode === "edit";
       const matchPod = state.sessions.find((s) => {
         if (["terminated", "stopped", "error"].includes(s.status)) return false;
