@@ -2902,6 +2902,7 @@
     function switchTab(name) {
       document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
       document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
+      try { localStorage.setItem("studio_active_tab", name); } catch {}
       closeAllMenus();
       if (name === "dataset" && state.datasets.length === 0) loadDatasets();
       if (name === "train") {
@@ -2912,6 +2913,8 @@
       if (name === "studio") {
         loadLoras().then(() => renderStudioControls()).catch(() => renderStudioControls());
         loadStudioImages();
+        syncStudioJobStatus();
+        autoGrowStudioPrompt();
       }
     }
     function switchSubtab(name) {
@@ -4150,6 +4153,7 @@
       const rk = ratioMap[`${im.width}x${im.height}`];
       if (rk && $("st-ratio")) $("st-ratio").value = rk;
       syncStudioTriggerPills();
+      saveStudioDraft();
       closeLightbox();
       showToast("Đã nạp lại thiết lập.");
     }
@@ -6616,11 +6620,13 @@
         trigger_words: found.trigger_words || [],
       });
       renderStudioLoras();
+      saveStudioDraft();
     }
 
     function removeStudioLora(id) {
       state.studioLoras = state.studioLoras.filter((l) => l.id !== id);
       renderStudioLoras();
+      saveStudioDraft();
     }
 
     function setStudioLoraStrength(id, val) {
@@ -6629,6 +6635,7 @@
       item.strength = Number(val);
       const span = $(`st-lora-val-${id}`);
       if (span) span.textContent = item.strength.toFixed(2);
+      saveStudioDraft();
     }
 
     function renderStudioLoras() {
@@ -6708,6 +6715,7 @@
       src.value = dst.value;
       autoGrowStudioPrompt();
       syncStudioTriggerPills();
+      saveStudioDraft();
     }
 
     function closePromptModal() {
@@ -6721,7 +6729,99 @@
       else if (!cur.toLowerCase().includes(word.toLowerCase())) ta.value = `${word}, ${cur}`;
       autoGrowStudioPrompt();
       syncStudioTriggerPills();
+      saveStudioDraft();
       ta.focus();
+    }
+
+    const STUDIO_DRAFT_KEY = "studio_tab3_draft_v1";
+    function saveStudioDraft() {
+      try {
+        const draft = {
+          preset_id: $("st-preset")?.value || "",
+          edit_preset_id: $("st-edit-preset")?.value || "",
+          loras: (state.studioLoras || []).map((l) => ({
+            id: l.id,
+            filename: l.filename,
+            strength: Number(l.strength ?? 0.9),
+          })),
+          prompt: $("st-prompt")?.value || "",
+          negative_prompt: $("st-neg")?.value || "",
+          ratio: $("st-ratio")?.value || "3:4",
+          count: $("st-count")?.value || "1",
+          steps: $("st-steps")?.value || "",
+          cfg: $("st-cfg")?.value || "",
+          seed: $("st-seed")?.value || "",
+        };
+        localStorage.setItem(STUDIO_DRAFT_KEY, JSON.stringify(draft));
+      } catch {}
+    }
+
+    function restoreStudioDraft() {
+      let draft = null;
+      try {
+        const raw = localStorage.getItem(STUDIO_DRAFT_KEY);
+        if (raw) draft = JSON.parse(raw);
+      } catch {}
+      if (!draft || typeof draft !== "object") return;
+
+      const pSel = $("st-preset");
+      if (pSel && draft.preset_id && Array.from(pSel.options).some((o) => o.value === draft.preset_id)) {
+        pSel.value = draft.preset_id;
+      }
+      const epSel = $("st-edit-preset");
+      if (epSel && draft.edit_preset_id && Array.from(epSel.options).some((o) => o.value === draft.edit_preset_id)) {
+        epSel.value = draft.edit_preset_id;
+      }
+      if (Array.isArray(draft.loras)) {
+        const restored = [];
+        for (const item of draft.loras) {
+          const match = state.loras.find(
+            (x) => Number(x.id) === Number(item?.id) || (item?.filename && x.filename === item.filename)
+          );
+          if (!match || restored.some((r) => r.id === match.id)) continue;
+          restored.push({
+            id: match.id,
+            name: match.name,
+            filename: match.filename,
+            strength: Number(item?.strength ?? 0.9),
+            trigger_words: match.trigger_words || [],
+          });
+        }
+        state.studioLoras = restored;
+      }
+      if (typeof draft.prompt === "string" && $("st-prompt")) $("st-prompt").value = draft.prompt;
+      if (typeof draft.negative_prompt === "string" && $("st-neg")) $("st-neg").value = draft.negative_prompt;
+      if (draft.ratio && $("st-ratio")) $("st-ratio").value = draft.ratio;
+      if (draft.count && $("st-count")) $("st-count").value = String(draft.count);
+      if (typeof draft.steps === "string" && $("st-steps")) $("st-steps").value = draft.steps;
+      if (typeof draft.cfg === "string" && $("st-cfg")) $("st-cfg").value = draft.cfg;
+      if (typeof draft.seed === "string" && $("st-seed")) $("st-seed").value = draft.seed;
+
+      renderStudioLoras();
+      autoGrowStudioPrompt();
+      syncStudioTriggerPills();
+    }
+
+    (function wireStudioDraftPersistence() {
+      const ids = ["st-preset", "st-edit-preset", "st-prompt", "st-neg", "st-ratio", "st-count", "st-steps", "st-cfg", "st-seed"];
+      for (const id of ids) {
+        const el = $(id);
+        if (!el) continue;
+        el.addEventListener("input", saveStudioDraft);
+        el.addEventListener("change", saveStudioDraft);
+      }
+    })();
+
+    async function syncStudioJobStatus() {
+      try {
+        const res = await api("/api/studio/job");
+        const job = res?.job || null;
+        state.studioJob = job;
+        renderStudioProgress();
+        if (job && ["running", "cancelling"].includes(job.status)) {
+          startStudioPolling();
+        }
+      } catch {}
     }
 
     function loadStudioEditFile(file) {
@@ -7170,7 +7270,12 @@
         });
         renderStudioProgress();
         startStudioPolling();
-      } catch (e) { showToast(e.message, true); }
+      } catch (e) {
+        showToast(e.message, true);
+        if (String(e.message || "").includes("Đang tạo ảnh") || String(e.message || "").includes("Đang xử lý")) {
+          syncStudioJobStatus();
+        }
+      }
     }
 
     async function startStudioHires(imageId) {
@@ -7222,7 +7327,12 @@
         });
         renderStudioProgress();
         startStudioPolling();
-      } catch (e) { showToast(e.message, true); }
+      } catch (e) {
+        showToast(e.message, true);
+        if (String(e.message || "").includes("Đang tạo ảnh") || String(e.message || "").includes("Đang xử lý")) {
+          syncStudioJobStatus();
+        }
+      }
     }
 
     // Theme (Auto Sunrise/Sunset · Light · Dark)
@@ -7319,7 +7429,15 @@
         renderTrainDatasetOptions();
         await loadTrainJobs();
         renderStudioControls();
+        restoreStudioDraft();
         await loadStudioImages();
+        await syncStudioJobStatus();
+        try {
+          const savedTab = localStorage.getItem("studio_active_tab");
+          if (savedTab && ["dataset", "train", "studio", "pods"].includes(savedTab) && savedTab !== "dataset") {
+            switchTab(savedTab);
+          }
+        } catch {}
       } catch (e) {
         showToast("Lỗi khởi tạo: " + e.message, true);
       }
