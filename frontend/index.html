@@ -3297,11 +3297,16 @@
         }
 
         if (["terminated", "stopped"].includes(live.stage)) {
+          const deadId = live.session?.pod_id || state.activePodId;
+          state.remotePods = (state.remotePods || []).filter((p) => p.pod_id !== deadId);
+          for (const s of state.sessions || []) {
+            if (s.pod_id === deadId) s.status = live.stage;
+          }
           stopPolling();
           state.activePodId = null;
           state.activePodStage = null;
           updateTopBarPod(null);
-          await loadSessions();
+          await loadAllPods();
         }
       } catch (e) {
         console.warn("Poll error:", e);
@@ -3539,12 +3544,21 @@
     // Pods & Cost
     async function loadAllPods() {
       await Promise.all([loadRemotePods(), loadSessions()]);
-      renderMultiPodAlert();
+      if (!state.activePodId) {
+        updateTopBarPod(null);
+      } else {
+        renderMultiPodAlert();
+      }
     }
     async function loadRemotePods() {
       try {
         const res = await api("/api/pods/remote");
         state.remotePods = res.pods || [];
+        if (!state.activePodId) {
+          updateTopBarPod(null);
+        } else {
+          renderMultiPodAlert();
+        }
         $("remote-count").textContent = `· ${state.remotePods.length}`;
         const stoppedCount = state.remotePods.filter((p) => ["EXITED", "STOPPED"].includes(p.status)).length;
         $("btn-cleanup-stopped").style.display = stoppedCount > 0 ? "inline-flex" : "none";
@@ -3643,6 +3657,10 @@
       if (!confirm(`Dừng và xóa Pod ${podId}?`)) return;
       try {
         await api(`/api/pods/${encodeURIComponent(podId)}`, { method: "DELETE" });
+        state.remotePods = (state.remotePods || []).filter((p) => p.pod_id !== podId);
+        for (const s of state.sessions || []) {
+          if (s.pod_id === podId) s.status = "terminated";
+        }
         if (state.activePodId === podId) {
           state.activePodId = null;
           stopPolling();
