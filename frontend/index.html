@@ -1468,8 +1468,27 @@
       background: var(--surface-tint);
     }
 
+    #view-studio .ds-layout {
+      grid-template-columns: 350px 1fr;
+    }
+    #st-prompt {
+      min-height: 132px;
+      max-height: 320px;
+      line-height: 1.5;
+      resize: vertical;
+      overflow-y: auto;
+    }
+    .prompt-modal-ta {
+      width: 100%;
+      min-height: 280px;
+      max-height: 62vh;
+      line-height: 1.6;
+      font-size: 14px;
+      padding: 12px 14px;
+      resize: vertical;
+    }
     @media (max-width: 900px) {
-      .ds-layout { grid-template-columns: 1fr; }
+      .ds-layout, #view-studio .ds-layout { grid-template-columns: 1fr; }
     }
     /* Tab 2: Train LoRA */
     .tr-milestones {
@@ -2340,8 +2359,11 @@
           </div>
 
           <div class="field">
-            <label id="st-prompt-label" for="st-prompt">Prompt</label>
-            <textarea id="st-prompt" rows="4" placeholder="Mô tả cảnh bạn muốn tạo..." oninput="syncStudioTriggerPills()"></textarea>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+              <label id="st-prompt-label" for="st-prompt" style="margin:0;">Prompt</label>
+              <button class="btn-ghost btn-icon" type="button" style="width:22px;height:22px;font-size:13px;" title="Mở rộng khung nhập prompt" aria-label="Mở rộng khung nhập prompt" onclick="openPromptModal()">⤢</button>
+            </div>
+            <textarea id="st-prompt" rows="6" placeholder="Mô tả cảnh bạn muốn tạo..." oninput="autoGrowStudioPrompt();syncStudioTriggerPills()" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();startOrCancelStudioGen();}"></textarea>
             <div id="st-triggers" class="st-triggers"></div>
           </div>
 
@@ -2748,6 +2770,22 @@
         </div>
         <div id="lb-ins-body" class="lb-body"></div>
         <div id="lb-ins-foot" class="lb-foot"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="prompt-modal" class="overlay" onclick="if(event.target===this)closePromptModal()">
+    <div class="modal" style="max-width:720px;width:92vw;" onclick="event.stopPropagation()">
+      <div class="modal-head">
+        <span id="prompt-modal-title">Prompt</span>
+        <button class="btn-ghost btn-icon" type="button" aria-label="Đóng" onclick="closePromptModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <textarea id="prompt-modal-ta" class="prompt-modal-ta" placeholder="Mô tả cảnh bạn muốn tạo..." oninput="syncFromPromptModal()" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();closePromptModal();startOrCancelStudioGen();}else if(event.key==='Escape'){closePromptModal();}"></textarea>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-ghost" type="button" onclick="closePromptModal()">Xong</button>
+        <button id="btn-prompt-modal-gen" class="btn-primary" type="button" onclick="closePromptModal();startOrCancelStudioGen()">Tạo ảnh</button>
       </div>
     </div>
   </div>
@@ -4098,6 +4136,7 @@
       });
       renderStudioLoras();
       $("st-prompt").value = im.prompt || "";
+      autoGrowStudioPrompt();
       $("st-neg").value = im.negative_prompt || "";
       $("st-steps").value = im.steps != null ? String(im.steps) : "";
       $("st-cfg").value = im.cfg != null ? String(im.cfg) : "";
@@ -6637,11 +6676,50 @@
       if (box) box.style.display = anyVisible ? "flex" : "none";
     }
 
+    function autoGrowStudioPrompt() {
+      const ta = $("st-prompt");
+      if (!ta) return;
+      ta.style.height = "auto";
+      ta.style.height = `${Math.min(320, Math.max(132, ta.scrollHeight + 2))}px`;
+    }
+
+    function openPromptModal() {
+      const src = $("st-prompt");
+      const dst = $("prompt-modal-ta");
+      const modal = $("prompt-modal");
+      if (!src || !dst || !modal) return;
+      const isEdit = state.studioMode === "edit";
+      $("prompt-modal-title").textContent = isEdit ? "Lệnh sửa" : "Prompt";
+      $("btn-prompt-modal-gen").textContent = isEdit ? "Sửa ảnh" : "Tạo ảnh";
+      dst.placeholder = src.placeholder;
+      dst.value = src.value;
+      modal.classList.add("open");
+      setTimeout(() => {
+        dst.focus();
+        const end = dst.value.length;
+        dst.setSelectionRange(end, end);
+      }, 0);
+    }
+
+    function syncFromPromptModal() {
+      const src = $("st-prompt");
+      const dst = $("prompt-modal-ta");
+      if (!src || !dst) return;
+      src.value = dst.value;
+      autoGrowStudioPrompt();
+      syncStudioTriggerPills();
+    }
+
+    function closePromptModal() {
+      $("prompt-modal")?.classList.remove("open");
+    }
+
     function insertTriggerWord(word) {
       const ta = $("st-prompt");
       const cur = ta.value.trim();
       if (!cur) ta.value = word + ", ";
       else if (!cur.toLowerCase().includes(word.toLowerCase())) ta.value = `${word}, ${cur}`;
+      autoGrowStudioPrompt();
       syncStudioTriggerPills();
       ta.focus();
     }
