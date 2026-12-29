@@ -1843,6 +1843,7 @@
               <div class="ds-menu-wrap">
                 <button id="btn-ds-menu" class="btn-ghost btn-icon" type="button" title="Tùy chọn bộ ảnh" aria-label="Tùy chọn bộ ảnh" aria-haspopup="menu" aria-expanded="false" onclick="toggleDatasetMenu(event)">⋯</button>
                 <div id="ds-menu-pop" class="ds-menu-pop" role="menu">
+                  <button type="button" class="ds-menu-item" role="menuitem" onclick="closeDatasetMenu();scanDatasetDuplicates()">Quét ảnh trùng</button>
                   <button type="button" class="ds-menu-item" role="menuitem" onclick="closeDatasetMenu();autoCropSelectedDatasetImages()">Tự crop cận mặt (3:4)</button>
                   <button type="button" class="ds-menu-item" role="menuitem" onclick="openRenameDatasetBox()">Đổi tên</button>
                   <div class="ds-menu-sep"></div>
@@ -3698,7 +3699,7 @@
       front: { label: "Chính diện", min: 8, max: 12, hint: "Nhìn thẳng — tránh lặp cùng bối cảnh/trang phục", match: (i) => i.angle_tag === "front" },
       three_quarter: { label: "3/4", min: 8, max: 12, hint: "Góc xoay tự nhiên — quan trọng nhất để giữ mặt 3D", match: (i) => i.angle_tag === "three_quarter" },
       profile: { label: "Nghiêng", min: 2, max: 4, hint: "Giữ sống mũi & đường hàm khi xoay ngang", match: (i) => i.angle_tag === "profile" },
-      flagged: { label: "Ngoại lệ", min: 0, max: 0, hint: "Ảnh mờ hoặc nhỏ — nên bỏ chọn hoặc cắt lại", match: (i) => (i.flags || []).length > 0 },
+      flagged: { label: "Ngoại lệ", min: 0, max: 0, hint: "Ảnh trùng, mờ hoặc nhỏ — nên bỏ chọn, cắt lại hoặc xóa", match: (i) => (i.flags || []).length > 0 },
     };
 
     function onPackChange() {}
@@ -3725,6 +3726,26 @@
         targets.forEach((im) => { im.is_selected = Boolean(selected); });
         renderDatasetView();
         showToast(`${selected ? "Đã chọn" : "Đã bỏ chọn"} ${targets.length} ảnh ở tab "${meta.label}".`);
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function deleteDuplicateDatasetImages() {
+      const dsId = state.currentDatasetId;
+      if (!dsId) return;
+      const targets = state.datasetImages.filter((im) => (im.flags || []).includes("dup"));
+      if (!targets.length) return;
+      if (!confirm(`Xóa vĩnh viễn ${targets.length} ảnh trùng khỏi bộ ảnh?`)) return;
+      try {
+        for (let i = 0; i < targets.length; i += 6) {
+          const chunk = targets.slice(i, i + 6);
+          await Promise.all(chunk.map((im) =>
+            api(`/api/datasets/${encodeURIComponent(dsId)}/images/${im.id}`, { method: "DELETE" })
+          ));
+        }
+        await selectDataset(dsId);
+        showToast(`Đã xóa ${targets.length} ảnh trùng.`);
       } catch (e) {
         showToast(e.message, true);
       }
@@ -3964,6 +3985,12 @@
             }
             badgeHtml = `<span class="ds-target-badge ${cls}">${txt}</span>`;
           }
+          const dupCount = state.dsFilter === "flagged"
+            ? list.filter((i) => (i.flags || []).includes("dup")).length
+            : 0;
+          const dupBtnHtml = dupCount > 0
+            ? `<button class="btn-danger-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;" onclick="deleteDuplicateDatasetImages()">Xóa ${dupCount} ảnh trùng</button>`
+            : "";
           const anyUnselected = list.some((i) => !i.is_selected);
           const anySelected = list.some((i) => i.is_selected);
           bar.style.display = "flex";
@@ -3974,6 +4001,7 @@
               <span class="dim">${esc(activeMeta.hint)}</span>
             </div>
             <div class="ds-filter-acts">
+              ${dupBtnHtml}
               <button class="btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;"${anyUnselected ? "" : " disabled"} onclick="bulkSetTabSelected(true)">Chọn hết tab</button>
               <button class="btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;"${anySelected ? "" : " disabled"} onclick="bulkSetTabSelected(false)">Bỏ chọn tab</button>
             </div>
@@ -4584,10 +4612,12 @@
     }
 
     function computeBlurAndDhash(img) {
+      const natW = img.naturalWidth || img.width || 1;
+      const natH = img.naturalHeight || img.height || 1;
       // Laplacian variance on 256px max edge
-      const scale = Math.min(1, 256 / Math.max(img.naturalWidth, img.naturalHeight, 1));
-      const w = Math.max(16, Math.round(img.naturalWidth * scale));
-      const h = Math.max(16, Math.round(img.naturalHeight * scale));
+      const scale = Math.min(1, 256 / Math.max(natW, natH, 1));
+      const w = Math.max(16, Math.round(natW * scale));
+      const h = Math.max(16, Math.round(natH * scale));
       const c = document.createElement("canvas");
       c.width = w; c.height = h;
       const ctx = c.getContext("2d", { willReadFrequently: true });
@@ -4610,13 +4640,14 @@
       const mean = cnt ? sum / cnt : 0;
       const blur = cnt ? Math.max(0, sumSq / cnt - mean * mean) : 0;
 
-      // 64-bit dHash on 9x8 grayscale
+      // 64-bit horizontal dHash + mirrored horizontal dHash on 9x8 grayscale
       const hc = document.createElement("canvas");
       hc.width = 9; hc.height = 8;
       const hctx = hc.getContext("2d", { willReadFrequently: true });
       hctx.drawImage(img, 0, 0, 9, 8);
       const hd = hctx.getImageData(0, 0, 9, 8).data;
       let bits = "";
+      let bitsFlip = "";
       for (let y = 0; y < 8; y++) {
         for (let x = 0; x < 8; x++) {
           const a = (y * 9 + x) * 4;
@@ -4624,15 +4655,220 @@
           const ga = 0.299 * hd[a] + 0.587 * hd[a + 1] + 0.114 * hd[a + 2];
           const gb = 0.299 * hd[b] + 0.587 * hd[b + 1] + 0.114 * hd[b + 2];
           bits += ga < gb ? "1" : "0";
+          const mx = 7 - x;
+          const fa = (y * 9 + mx + 1) * 4;
+          const fb = (y * 9 + mx) * 4;
+          const gfa = 0.299 * hd[fa] + 0.587 * hd[fa + 1] + 0.114 * hd[fa + 2];
+          const gfb = 0.299 * hd[fb] + 0.587 * hd[fb + 1] + 0.114 * hd[fb + 2];
+          bitsFlip += gfa < gfb ? "1" : "0";
         }
       }
-      return { blur: Math.round(blur * 10) / 10, dhash: bits };
+
+      // 64-bit vertical dHash on 8x9 grayscale
+      const vc = document.createElement("canvas");
+      vc.width = 8; vc.height = 9;
+      const vctx = vc.getContext("2d", { willReadFrequently: true });
+      vctx.drawImage(img, 0, 0, 8, 9);
+      const vd = vctx.getImageData(0, 0, 8, 9).data;
+      let bitsV = "";
+      for (let y = 0; y < 8; y++) {
+        for (let x = 0; x < 8; x++) {
+          const a = (y * 8 + x) * 4;
+          const b = ((y + 1) * 8 + x) * 4;
+          const ga = 0.299 * vd[a] + 0.587 * vd[a + 1] + 0.114 * vd[a + 2];
+          const gb = 0.299 * vd[b] + 0.587 * vd[b + 1] + 0.114 * vd[b + 2];
+          bitsV += ga < gb ? "1" : "0";
+        }
+      }
+
+      // Zero-mean L2-normalized 8x8 RGB spatial vector (192 floats)
+      const cc = document.createElement("canvas");
+      cc.width = 8; cc.height = 8;
+      const cctx = cc.getContext("2d", { willReadFrequently: true });
+      cctx.drawImage(img, 0, 0, 8, 8);
+      const cd = cctx.getImageData(0, 0, 8, 8).data;
+      let mr = 0, mg = 0, mb = 0;
+      for (let i = 0; i < 64; i++) {
+        mr += cd[i * 4];
+        mg += cd[i * 4 + 1];
+        mb += cd[i * 4 + 2];
+      }
+      mr /= 64; mg /= 64; mb /= 64;
+      const colorVec = new Float32Array(192);
+      let normSq = 0;
+      for (let i = 0; i < 64; i++) {
+        const vr = cd[i * 4] - mr;
+        const vg = cd[i * 4 + 1] - mg;
+        const vb = cd[i * 4 + 2] - mb;
+        colorVec[i * 3] = vr;
+        colorVec[i * 3 + 1] = vg;
+        colorVec[i * 3 + 2] = vb;
+        normSq += vr * vr + vg * vg + vb * vb;
+      }
+      const norm = Math.sqrt(normSq);
+      if (norm > 1e-6) {
+        for (let i = 0; i < 192; i++) colorVec[i] /= norm;
+      }
+
+      return {
+        blur: Math.round(blur * 10) / 10,
+        dhash: bits,
+        dhashV: bitsV,
+        dhashFlip: bitsFlip,
+        colorVec,
+        aspect: natW / Math.max(1, natH),
+        pixels: (img.naturalWidth || 0) * (img.naturalHeight || 0),
+      };
     }
 
     function hammingDist(a, b) {
       let d = 0;
       for (let i = 0; i < a.length && i < b.length; i++) if (a[i] !== b[i]) d++;
       return d;
+    }
+
+    function cosineSim(a, b) {
+      if (!a || !b || a.length !== b.length) return 0;
+      let dot = 0;
+      for (let i = 0; i < a.length; i++) dot += a[i] * b[i];
+      return dot;
+    }
+
+    function isDuplicatePair(a, b) {
+      if (!a || !b || !a.dhash || !b.dhash) return false;
+      const dh = hammingDist(a.dhash, b.dhash);
+      const dv = (a.dhashV && b.dhashV) ? hammingDist(a.dhashV, b.dhashV) : dh;
+      // Exact / resized / recompressed / light-edit duplicate
+      if (dh + dv <= 18) return true;
+      // Horizontally mirrored repost
+      if (a.dhashFlip && hammingDist(a.dhash, b.dhashFlip) <= 8 && dv <= 10) return true;
+      // Near-duplicate burst shot (same framing & scene)
+      if (
+        dh + dv <= 28
+        && Math.abs((a.aspect || 1) - (b.aspect || 1)) <= 0.18
+        && cosineSim(a.colorVec, b.colorVec) >= 0.92
+      ) {
+        return true;
+      }
+      return false;
+    }
+
+    function dupQualityScore(item) {
+      const blur = Number(item.blur_score || 0) + 1;
+      const px = Math.max(4, Number(item.pixels || (item.width || 0) * (item.height || 0) || 4));
+      return blur * Math.log2(px);
+    }
+
+    function findDuplicateClusters(items) {
+      const n = items.length;
+      const parent = Array.from({ length: n }, (_, i) => i);
+      const find = (x) => {
+        while (parent[x] !== x) {
+          parent[x] = parent[parent[x]];
+          x = parent[x];
+        }
+        return x;
+      };
+      const union = (a, b) => {
+        const ra = find(a);
+        const rb = find(b);
+        if (ra !== rb) parent[rb] = ra;
+      };
+
+      for (let i = 0; i < n; i++) {
+        if (!items[i]?.fp?.dhash) continue;
+        for (let j = i + 1; j < n; j++) {
+          if (!items[j]?.fp?.dhash) continue;
+          if (isDuplicatePair(items[i].fp, items[j].fp)) union(i, j);
+        }
+      }
+
+      const groups = new Map();
+      for (let i = 0; i < n; i++) {
+        const r = find(i);
+        if (!groups.has(r)) groups.set(r, []);
+        groups.get(r).push(i);
+      }
+
+      const dupIndices = new Set();
+      let clusterCount = 0;
+      for (const grp of groups.values()) {
+        if (grp.length < 2) continue;
+        clusterCount++;
+        grp.sort((a, b) => {
+          const scoreDiff = dupQualityScore(items[b]) - dupQualityScore(items[a]);
+          if (Math.abs(scoreDiff) > 1e-6) return scoreDiff;
+          const pxDiff = Number(items[b].pixels || 0) - Number(items[a].pixels || 0);
+          if (pxDiff !== 0) return pxDiff;
+          return a - b;
+        });
+        for (let k = 1; k < grp.length; k++) dupIndices.add(grp[k]);
+      }
+      return { dupIndices, clusterCount };
+    }
+
+    async function scanDatasetDuplicates() {
+      const dsId = state.currentDatasetId;
+      const images = state.datasetImages || [];
+      if (!dsId || !images.length) return showToast("Chưa có ảnh nào để quét.", true);
+      if (state.dupScanRunning) return;
+      state.dupScanRunning = true;
+      const statusEl = $("ds-triage-status");
+      try {
+        const entries = [];
+        for (let i = 0; i < images.length; i++) {
+          const im = images[i];
+          if (statusEl) statusEl.textContent = `Đang quét ảnh trùng ${i + 1}/${images.length}...`;
+          try {
+            const img = await loadImageFromUrl(dsImgSrc(im));
+            const fp = computeBlurAndDhash(img);
+            entries.push({
+              im,
+              fp,
+              blur_score: im.blur_score ?? fp.blur,
+              pixels: fp.pixels || ((im.width || 0) * (im.height || 0)),
+            });
+          } catch {}
+        }
+        const { dupIndices, clusterCount } = findDuplicateClusters(entries);
+        const patches = [];
+        for (let idx = 0; idx < entries.length; idx++) {
+          const { im } = entries[idx];
+          const isDup = dupIndices.has(idx);
+          const curFlags = Array.isArray(im.flags) ? im.flags : [];
+          const hasDup = curFlags.includes("dup");
+          if (isDup) {
+            const nextFlags = hasDup ? curFlags : [...curFlags, "dup"];
+            if (!hasDup || im.is_selected) {
+              patches.push({ id: im.id, body: { flags: nextFlags, is_selected: false } });
+            }
+          } else if (hasDup) {
+            const nextFlags = curFlags.filter((f) => f !== "dup");
+            patches.push({ id: im.id, body: { flags: nextFlags } });
+          }
+        }
+        for (let i = 0; i < patches.length; i += 6) {
+          const chunk = patches.slice(i, i + 6);
+          await Promise.all(chunk.map((p) =>
+            api(`/api/datasets/${encodeURIComponent(dsId)}/images/${p.id}`, {
+              method: "PATCH",
+              body: JSON.stringify(p.body),
+            })
+          ));
+        }
+        await selectDataset(dsId);
+        if (dupIndices.size > 0) {
+          setDsFilter("flagged");
+          showToast(`Phát hiện ${dupIndices.size} ảnh trùng (trong ${clusterCount} nhóm) — đã tự bỏ chọn, giữ lại bản nét nhất.`);
+        } else {
+          showToast(`Không phát hiện ảnh trùng nào trong ${entries.length} ảnh.`);
+        }
+      } catch (e) {
+        showToast(e.message, true);
+      } finally {
+        state.dupScanRunning = false;
+        if (statusEl) statusEl.textContent = "";
+      }
     }
 
     function detectFacePose(landmarker, img) {
@@ -4836,7 +5072,8 @@
         const f = files[i];
         try {
           const img = await loadImageElement(f);
-          const { blur, dhash } = computeBlurAndDhash(img);
+          const fp = computeBlurAndDhash(img);
+          const blur = fp.blur;
           const pose = detectFacePose(landmarker, img);
           const flags = [];
           if (Math.min(img.naturalWidth, img.naturalHeight) < 512) flags.push("small");
@@ -4847,7 +5084,8 @@
             width: img.naturalWidth,
             height: img.naturalHeight,
             blur_score: blur,
-            dhash,
+            pixels: fp.pixels,
+            fp,
             angle_tag: pose.angle_tag,
             shot_type: pose.shot_type,
             shot_label: ANGLE_LABELS[pose.angle_tag] || SHOT_LABELS[pose.shot_type] || "Ảnh gốc",
@@ -4860,16 +5098,33 @@
         }
       }
 
-      // Pairwise duplicate detection keeping sharper photo
-      for (let i = 0; i < metas.length; i++) {
-        if (!metas[i].dhash) continue;
-        for (let j = i + 1; j < metas.length; j++) {
-          if (!metas[j].dhash) continue;
-          if (hammingDist(metas[i].dhash, metas[j].dhash) <= 6) {
-            const drop = (metas[i].blur_score || 0) >= (metas[j].blur_score || 0) ? j : i;
-            if (!metas[drop].flags.includes("dup")) metas[drop].flags.push("dup");
-            metas[drop].is_selected = false;
+      // Cross-batch duplicate detection against existing dataset images
+      if (state.datasetImages.length > 0) {
+        statusEl.textContent = `Đang so trùng với ${state.datasetImages.length} ảnh có sẵn...`;
+        const existingFps = [];
+        for (const im of state.datasetImages) {
+          try {
+            const exImg = await loadImageFromUrl(dsImgSrc(im));
+            existingFps.push(computeBlurAndDhash(exImg));
+          } catch {}
+        }
+        for (const m of metas) {
+          if (!m.fp) continue;
+          if (existingFps.some((efp) => isDuplicatePair(m.fp, efp))) {
+            if (!m.flags.includes("dup")) m.flags.push("dup");
+            m.is_selected = false;
           }
+        }
+      }
+
+      // Intra-batch duplicate clustering keeping sharpest/highest-res photo
+      const nonDupMetas = metas.filter((m) => m.fp && !m.flags.includes("dup"));
+      if (nonDupMetas.length >= 2) {
+        const { dupIndices } = findDuplicateClusters(nonDupMetas);
+        for (const dIdx of dupIndices) {
+          const drop = nonDupMetas[dIdx];
+          if (!drop.flags.includes("dup")) drop.flags.push("dup");
+          drop.is_selected = false;
         }
       }
 
@@ -4894,7 +5149,7 @@
       statusEl.textContent = `Đang tải lên ${files.length} ảnh...`;
       const fd = new FormData();
       files.forEach((f) => fd.append("files", f));
-      fd.append("metadata_json", JSON.stringify(metas.map(({ dhash, idx, ...rest }) => rest)));
+      fd.append("metadata_json", JSON.stringify(metas.map(({ fp, dhash, pixels, idx, ...rest }) => rest)));
       try {
         const resp = await fetch(`/api/datasets/${encodeURIComponent(state.currentDatasetId)}/upload`, {
           method: "POST",
