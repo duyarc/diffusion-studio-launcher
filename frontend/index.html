@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Diffusion Studio</title>
+  <link id="app-favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%233b82f6'/%3E%3Ccircle cx='16' cy='16' r='4.5' fill='%23ffffff' fill-opacity='0.92'/%3E%3C/svg%3E" />
   <script>
     (function () {
       const MODE_KEY = "studio_theme_mode";
@@ -2797,6 +2798,7 @@
       studioLikeness: {},
       studioLikenessKey: "",
       lightboxStudioId: null,
+      tabNotice: null,
       studioJob: null,
       studioPollTimer: null,
       pendingAutoStudio: null,
@@ -6134,8 +6136,13 @@
         if (!["uploading", "running"].includes(job.status)) {
           stopTrainPolling();
           await Promise.all([loadTrainJobs(), loadLoras()]);
-          if (job.status === "completed") showToast("Đã train xong LoRA! Chọn mốc đẹp nhất và bấm Lưu mốc.");
-          else if (job.status === "failed") showToast(job.error || "Train thất bại.", true);
+          if (job.status === "completed") {
+            notifyTabDone("done", "Train xong");
+            showToast("Đã train xong LoRA! Chọn mốc đẹp nhất và bấm Lưu mốc.");
+          } else if (job.status === "failed") {
+            notifyTabDone("err", "Lỗi train");
+            showToast(job.error || "Train thất bại.", true);
+          }
         }
       } catch {
         stopTrainPolling();
@@ -6181,6 +6188,7 @@
         errBanner.textContent = "";
         logPre.textContent = state.startingTrain ? "Đang tải dataset lên máy Train..." : "Đang khởi tạo máy Train...";
         box.innerHTML = `<div class="empty">Đang khởi tạo phiên "${esc(waitName)}" — ảnh sample sẽ tự xuất hiện khi bắt đầu train.</div>`;
+        syncTabSignal();
         return;
       }
 
@@ -6233,6 +6241,7 @@
       }
       if (!job) {
         box.innerHTML = `<div class="empty">Chọn bộ ảnh ở cột trái và bấm Bắt đầu Train.</div>`;
+        syncTabSignal();
         return;
       }
       const ckpts = job.checkpoints || [];
@@ -6244,6 +6253,7 @@
       const steps = Array.from(stepSet).sort((a, b) => a - b);
       if (!steps.length) {
         box.innerHTML = `<div class="empty">${isRunning ? "Đang train — ảnh sample đầu tiên sẽ xuất hiện khi tới mốc step." : "Chưa có checkpoint hoặc ảnh sample nào."}</div>`;
+        syncTabSignal();
         return;
       }
       const maxCkptStep = ckpts.length ? Math.max(...ckpts.map((c) => Number(c.step))) : -1;
@@ -6301,6 +6311,7 @@
             <div style="text-align:right;white-space:nowrap;">${actionHtml}</div>
           </div>`;
       }).join("");
+      syncTabSignal();
     }
 
     function likenessClass(score) {
@@ -6875,6 +6886,73 @@
         btn.className = "btn-primary btn-block";
         btn.textContent = state.studioMode === "edit" ? "Sửa ảnh" : "Tạo ảnh";
       }
+      syncTabSignal();
+    }
+
+    let _lastFaviconKey = "";
+    function buildFaviconDataUrl(kind, pct = 0, isWarn = false) {
+      let svg = "";
+      if (kind === "done") {
+        svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='#16a34a'/><path d='M9.5 16.5l4.5 4.5 8.5-9.5' fill='none' stroke='#fff' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'/></svg>`;
+      } else if (kind === "err") {
+        svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='#ef4444'/><path d='M16 9.5v8.5' stroke='#fff' stroke-width='3.4' stroke-linecap='round'/><circle cx='16' cy='23' r='2' fill='#fff'/></svg>`;
+      } else if (kind === "busy") {
+        const clamped = Math.max(10, Math.min(95, Number(pct || 15)));
+        const r = 11.5;
+        const c = 2 * Math.PI * r;
+        const off = c * (1 - clamped / 100);
+        const color = isWarn ? "#f59e0b" : "#3b82f6";
+        svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='${r}' fill='none' stroke='#cbd5e1' stroke-width='4.5'/><circle cx='16' cy='16' r='${r}' fill='none' stroke='${color}' stroke-width='4.5' stroke-linecap='round' stroke-dasharray='${c.toFixed(1)}' stroke-dashoffset='${off.toFixed(1)}' transform='rotate(-90 16 16)'/></svg>`;
+      } else {
+        svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='#3b82f6'/><circle cx='16' cy='16' r='4.5' fill='#fff' fill-opacity='0.92'/></svg>`;
+      }
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    }
+
+    function setTabFavicon(kind, pct = 0, isWarn = false) {
+      const bucket = kind === "busy" ? `${Math.round(pct / 5) * 5}:${isWarn ? 1 : 0}` : "0";
+      const key = `${kind}:${bucket}`;
+      if (key === _lastFaviconKey) return;
+      _lastFaviconKey = key;
+      const link = $("app-favicon");
+      if (link) link.href = buildFaviconDataUrl(kind, pct, isWarn);
+    }
+
+    function syncTabSignal() {
+      if (state.tabNotice) return;
+      const stJob = state.studioJob;
+      const stRunning = stJob && ["running", "cancelling"].includes(stJob.status);
+      if (stRunning || state.pendingAutoStudio) {
+        const isProv = !stRunning && !!state.pendingAutoStudio;
+        const pct = stRunning && stJob.total ? Math.round((stJob.completed / stJob.total) * 100) : (isProv ? 20 : 15);
+        setTabFavicon("busy", pct, isProv);
+        document.title = stRunning && stJob.total
+          ? `(${stJob.completed}/${stJob.total}) Diffusion Studio`
+          : "Đang tạo... · Diffusion Studio";
+        return;
+      }
+      const trJob = state.currentTrainJob;
+      const trRunning = trJob && ["uploading", "running"].includes(trJob.status);
+      const trWait = !!state.startingTrain || !!state.pendingAutoTrain;
+      if (trRunning || trWait) {
+        const pct = trRunning && trJob.steps ? Math.round((trJob.current_step / trJob.steps) * 100) : 15;
+        setTabFavicon("busy", pct, trWait && !trRunning);
+        document.title = trRunning ? `(${pct}%) Train · Diffusion Studio` : "Đang chuẩn bị Train · Diffusion Studio";
+        return;
+      }
+      setTabFavicon("idle");
+      document.title = "Diffusion Studio";
+    }
+
+    function notifyTabDone(kind, label) {
+      if (!document.hidden) {
+        state.tabNotice = null;
+        syncTabSignal();
+        return;
+      }
+      state.tabNotice = kind;
+      setTabFavicon(kind);
+      document.title = `${kind === "done" ? "✓" : "!"} ${label} · Diffusion Studio`;
     }
 
     function startStudioPolling() {
@@ -6894,9 +6972,16 @@
         if (!job || !["running", "cancelling"].includes(job.status)) {
           stopStudioPolling();
           await loadStudioImages();
-          if (job?.status === "done") showToast("Đã hoàn tất!");
-          else if (job?.status === "done_with_errors") showToast(`Hoàn tất (có ${job.errors.length} lỗi).`, true);
-          else if (job?.status === "failed") showToast(job.current_label || "Tạo ảnh thất bại.", true);
+          if (job?.status === "done") {
+            notifyTabDone("done", job.total > 1 ? `Xong ${job.total} ảnh` : "Xong ảnh");
+            showToast("Đã hoàn tất!");
+          } else if (job?.status === "done_with_errors") {
+            notifyTabDone("err", "Xong (có lỗi)");
+            showToast(`Hoàn tất (có ${job.errors.length} lỗi).`, true);
+          } else if (job?.status === "failed") {
+            notifyTabDone("err", "Lỗi tạo ảnh");
+            showToast(job.current_label || "Tạo ảnh thất bại.", true);
+          }
         }
       } catch {
         stopStudioPolling();
@@ -7065,7 +7150,18 @@
       }, 60000);
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden && window.__studioTheme?.getMode() === "auto") applyTheme(false);
+        if (!document.hidden && state.tabNotice) {
+          state.tabNotice = null;
+          syncTabSignal();
+        }
       });
+      window.addEventListener("focus", () => {
+        if (state.tabNotice) {
+          state.tabNotice = null;
+          syncTabSignal();
+        }
+      });
+      syncTabSignal();
       try {
         await loadHealth();
         await Promise.all([loadGpus(), loadPresets(), loadLoras()]);
