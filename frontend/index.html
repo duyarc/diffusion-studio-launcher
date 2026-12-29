@@ -1489,6 +1489,50 @@
       border-radius: 9px;
       background: var(--surface-sub);
     }
+    .tr-step-row.has-like {
+      grid-template-columns: 92px 82px 1fr auto;
+    }
+    .like-cell {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 24px;
+      white-space: nowrap;
+      cursor: help;
+    }
+    .like-ring {
+      display: block;
+      flex-shrink: 0;
+      transform: rotate(-90deg);
+    }
+    .like-track {
+      fill: none;
+      stroke: var(--border);
+      stroke-width: 2.8;
+    }
+    .like-arc {
+      fill: none;
+      stroke-width: 2.8;
+      stroke-linecap: round;
+      stroke: var(--dim);
+      transition: stroke-dashoffset 0.25s ease;
+    }
+    .like-high .like-arc { stroke: var(--ok); }
+    .like-mid .like-arc { stroke: var(--warn); }
+    .like-low .like-arc { stroke: var(--dim); }
+    .like-val {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+    .like-star {
+      font-size: 11px;
+      color: var(--warn);
+      line-height: 1;
+      margin-left: -2px;
+    }
     .tr-step-label {
       font-family: var(--mono);
       font-size: 12.5px;
@@ -1767,6 +1811,27 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .st-like-pill {
+      position: absolute;
+      left: 6px;
+      bottom: 30px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6px 2px 3px;
+      border-radius: 999px;
+      background: rgba(12, 16, 23, 0.72);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      color: #f3f4f6;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      cursor: help;
+      z-index: 2;
+    }
+    .st-like-pill .like-track { stroke: rgba(255, 255, 255, 0.22); }
     .brush-canvas-wrap {
       position: relative;
       display: inline-block;
@@ -1791,7 +1856,7 @@
       opacity: 0.55;
     }
     @media (max-width: 820px) {
-      .tr-step-row { grid-template-columns: 1fr; align-items: start; }
+      .tr-step-row, .tr-step-row.has-like { grid-template-columns: 1fr; align-items: start; }
       .topbar { padding: 0 12px; gap: 8px; }
       .nav-tab { padding: 0 8px; font-size: 12px; }
       .grid-2, .grid-3 { grid-template-columns: 1fr; }
@@ -2013,7 +2078,7 @@
         <!-- Right Main Workspace -->
         <div class="panel ds-main">
           <div class="panel-head">
-            <span class="panel-title">Tiến độ &amp; Sample <i class="tip" tabindex="0" data-tip="So sánh ảnh giữa các mốc step rồi bấm Lưu mốc giống mặt nhất lên HF Private. Pod train sẽ tự tắt ngay sau khi lưu.">i</i></span>
+            <span class="panel-title">Tiến độ &amp; Sample <i class="tip" tabindex="0" data-tip="So sánh ảnh giữa các mốc step rồi bấm Lưu mốc giống mặt nhất lên HF Private. Vòng tròn hiển thị độ giống mặt AdaFace (xám &lt;42%, cam 42–57%, xanh ≥58%; ★ mốc cao nhất).">i</i></span>
             <div class="row-flex">
               <select id="tr-job-select" style="display:none;width:auto;max-width:280px;padding:4px 8px;font-size:12px;" onchange="selectTrainJob(this.value)"></select>
               <div id="tr-menu-wrap" class="ds-menu-wrap" style="display:none;">
@@ -2532,6 +2597,8 @@
       humanDetector: null,
       humanDetectorFailed: false,
       trainJobs: [],
+      trainLikeness: {},
+      trainLikenessKey: {},
       currentTrainJobId: null,
       currentTrainJob: null,
       pendingAutoTrain: null,
@@ -2540,6 +2607,8 @@
       studioMode: "create",
       studioLoras: [],
       studioImages: [],
+      studioLikeness: {},
+      studioLikenessKey: "",
       studioJob: null,
       studioPollTimer: null,
       pendingAutoStudio: null,
@@ -5820,6 +5889,11 @@
       }
       const maxCkptStep = ckpts.length ? Math.max(...ckpts.map((c) => Number(c.step))) : -1;
       const podAlive = job.pod_stage && !["terminated", "stopped"].includes(job.pod_stage);
+      const isCharJob = (job.mode || "character") !== "style";
+      const likeData = isCharJob ? state.trainLikeness[job.id] : null;
+      if (isCharJob && sampleGroups.length) {
+        loadTrainLikeness(job.id, sampleGroups);
+      }
 
       box.innerHTML = steps.map((step) => {
         const ck = ckpts.find((c) => Number(c.step) === step);
@@ -5837,12 +5911,29 @@
             actionHtml = `<span class="dim mono" style="font-size:11px;">${fmtBytes(ck.size_bytes)}</span>`;
           }
         }
+        let likeHtml = "";
+        if (isCharJob) {
+          const stLike = likeData?.steps?.[String(step)];
+          if (stLike && stLike.score != null) {
+            const pct = Math.round(stLike.score * 100);
+            const cls = likenessClass(stLike.score);
+            const isBest = likeData.best_step != null && Number(likeData.best_step) === step;
+            const parts = (stLike.per_image || [])
+              .map((p, idx) => `#${(p.prompt_idx != null ? p.prompt_idx + 1 : idx + 1)}: ${p.score != null ? `${Math.round(p.score * 100)}%` : "—"}`);
+            const baseTxt = likeData.dataset_baseline != null ? ` | Ảnh gốc: ${Math.round(likeData.dataset_baseline * 100)}%` : "";
+            const tip = `${parts.join(" · ")}${baseTxt}`;
+            likeHtml = `<div class="like-cell ${cls}" title="${esc(tip)}">${renderLikenessRing(stLike.score, 24)}<span class="like-val">${pct}%</span>${isBest ? `<span class="like-star" aria-label="Cao nhất">★</span>` : ""}</div>`;
+          } else {
+            likeHtml = `<div class="like-cell"><span class="dim mono" style="font-size:12px;">—</span></div>`;
+          }
+        }
         return `
-          <div class="tr-step-row">
+          <div class="tr-step-row${isCharJob ? " has-like" : ""}">
             <div>
               <div class="tr-step-label">Step ${step.toLocaleString("en-US")}</div>
               ${ck ? `<div class="tr-step-sub">${fmtBytes(ck.size_bytes)}</div>` : ""}
             </div>
+            ${likeHtml}
             <div class="tr-sample-strip">
               ${imgs.length
                 ? imgs.map((im) => `<div class="tr-sample-thumb" onclick="openLightbox('${esc(im.url)}')"><img src="${esc(im.url)}" alt="Step ${step}" loading="lazy" /></div>`).join("")
@@ -5851,6 +5942,38 @@
             <div style="text-align:right;white-space:nowrap;">${actionHtml}</div>
           </div>`;
       }).join("");
+    }
+
+    function likenessClass(score) {
+      if (score >= 0.58) return "like-high";
+      if (score >= 0.42) return "like-mid";
+      return "like-low";
+    }
+
+    function renderLikenessRing(score, size = 24) {
+      const clamped = Math.max(0, Math.min(1, Number(score || 0)));
+      const r = 10;
+      const circ = 2 * Math.PI * r;
+      const offset = circ * (1 - clamped);
+      return `<svg class="like-ring" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><circle class="like-track" cx="12" cy="12" r="${r}" /><circle class="like-arc" cx="12" cy="12" r="${r}" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" /></svg>`;
+    }
+
+    async function loadTrainLikeness(jobId, sampleGroups) {
+      const totalImgs = (sampleGroups || []).reduce((acc, g) => acc + ((g.images || []).length), 0);
+      if (!totalImgs) return;
+      const reqKey = `${jobId}:${totalImgs}`;
+      if (state.trainLikenessKey[jobId] === reqKey) return;
+      state.trainLikenessKey[jobId] = reqKey;
+      try {
+        const res = await api(`/api/train/jobs/${encodeURIComponent(jobId)}/likeness`);
+        if (res && res.enabled) {
+          state.trainLikeness[jobId] = res;
+          if (state.currentTrainJobId === jobId) renderTrainView();
+        }
+      } catch (e) {
+        console.warn("loadTrainLikeness:", e);
+        delete state.trainLikenessKey[jobId];
+      }
     }
 
     async function startOrStopTrain() {
@@ -6271,8 +6394,25 @@
         const lora = encodeURIComponent($("st-filter-lora")?.value || "");
         state.studioImages = await api(`/api/studio/images?q=${q}&lora=${lora}`);
         renderStudioGallery();
+        loadStudioLikeness();
       } catch (e) {
         console.warn("loadStudioImages:", e);
+      }
+    }
+
+    async function loadStudioLikeness() {
+      const ids = (state.studioImages || []).map((im) => im.id).join(",");
+      if (!ids || state.studioLikenessKey === ids) return;
+      state.studioLikenessKey = ids;
+      try {
+        const res = await api(`/api/studio/likeness?limit=120`);
+        if (res && res.scores) {
+          state.studioLikeness = res.scores;
+          renderStudioGallery();
+        }
+      } catch (e) {
+        console.warn("loadStudioLikeness:", e);
+        state.studioLikenessKey = "";
       }
     }
 
@@ -6284,7 +6424,17 @@
         grid.innerHTML = `<div class="empty" style="grid-column:1/-1;">Chưa có ảnh nào. Nhập prompt ở cột trái và bấm Tạo ảnh.</div>`;
         return;
       }
-      grid.innerHTML = state.studioImages.map((im) => `
+      grid.innerHTML = state.studioImages.map((im) => {
+        const like = state.studioLikeness[String(im.id)];
+        let likeBadge = "";
+        if (like && like.score != null) {
+          const pct = Math.round(like.score * 100);
+          const cls = likenessClass(like.score);
+          const baseTxt = like.baseline != null ? ` · Ảnh gốc: ${Math.round(like.baseline * 100)}%` : "";
+          const tip = `AdaFace: ${pct}%${baseTxt}`;
+          likeBadge = `<span class="st-like-pill ${cls}" title="${esc(tip)}" onclick="event.stopPropagation()">${renderLikenessRing(like.score, 18)}<span>${pct}%</span></span>`;
+        }
+        return `
         <div class="st-card" onclick="openLightbox('${esc(im.url)}')">
           <img src="${esc(im.url)}" alt="${esc(im.prompt)}" loading="lazy" />
           ${im.mode === "edit" ? `<span class="st-card-mode">Sửa</span>` : ""}
@@ -6293,9 +6443,11 @@
             <a class="ds-act-btn" title="Tải về" href="${esc(im.url)}" download="${esc(im.filename)}" onclick="event.stopPropagation()">↓</a>
             <button class="ds-act-btn del" title="Xóa" onclick="event.stopPropagation();deleteStudioImage(${im.id})">×</button>
           </div>
+          ${likeBadge}
           <div class="st-card-foot" title="${esc(im.prompt)}">${esc(im.prompt)}</div>
         </div>
-      `).join("");
+      `;
+      }).join("");
     }
 
     async function deleteStudioImage(id) {

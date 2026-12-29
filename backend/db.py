@@ -563,6 +563,16 @@ def init_db(db_path: Path) -> None:
                 source_image_id INTEGER,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS face_embeddings (
+                image_key TEXT PRIMARY KEY,
+                model_id TEXT NOT NULL,
+                mtime_ns INTEGER NOT NULL,
+                embedding_json TEXT,
+                has_face INTEGER NOT NULL DEFAULT 0,
+                face_score REAL,
+                created_at TEXT NOT NULL
+            );
             """
         )
         conn.execute(
@@ -1476,3 +1486,70 @@ def delete_studio_image(db_path: Path, image_id: int) -> bool:
         cur = conn.execute("DELETE FROM studio_images WHERE id = ?", (image_id,))
         conn.commit()
         return cur.rowcount > 0
+
+
+def get_face_embedding(
+    db_path: Path,
+    image_key: str,
+    model_id: str,
+    mtime_ns: int,
+) -> dict[str, Any] | None:
+    with _connect(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT image_key, model_id, mtime_ns, embedding_json, has_face, face_score, created_at
+            FROM face_embeddings
+            WHERE image_key = ? AND model_id = ? AND mtime_ns = ?
+            """,
+            (image_key, model_id, int(mtime_ns)),
+        ).fetchone()
+    if not row:
+        return None
+    emb = json.loads(row["embedding_json"]) if row["embedding_json"] else None
+    return {
+        "image_key": row["image_key"],
+        "model_id": row["model_id"],
+        "mtime_ns": int(row["mtime_ns"]),
+        "embedding": emb,
+        "has_face": bool(row["has_face"]),
+        "face_score": float(row["face_score"]) if row["face_score"] is not None else None,
+        "created_at": row["created_at"],
+    }
+
+
+def upsert_face_embedding(
+    db_path: Path,
+    image_key: str,
+    model_id: str,
+    mtime_ns: int,
+    embedding: list[float] | None,
+    has_face: bool,
+    face_score: float | None = None,
+) -> None:
+    now = utc_now_iso()
+    emb_json = json.dumps(embedding) if embedding is not None else None
+    with _connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO face_embeddings
+                (image_key, model_id, mtime_ns, embedding_json, has_face, face_score, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(image_key) DO UPDATE SET
+                model_id = excluded.model_id,
+                mtime_ns = excluded.mtime_ns,
+                embedding_json = excluded.embedding_json,
+                has_face = excluded.has_face,
+                face_score = excluded.face_score,
+                created_at = excluded.created_at
+            """,
+            (
+                image_key,
+                model_id,
+                int(mtime_ns),
+                emb_json,
+                1 if has_face else 0,
+                float(face_score) if face_score is not None else None,
+                now,
+            ),
+        )
+        conn.commit()

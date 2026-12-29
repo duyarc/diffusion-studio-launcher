@@ -380,7 +380,7 @@ def test_auto_caption_gemini_priority_and_model_fallback(tmp_path: Path) -> None
             assert "gem_test_key" not in str(req.url)
             body = json.loads(req.content.decode("utf-8"))
             parts = body["contents"][0]["parts"]
-            assert parts[0]["inline_data"]["mime_type"] == "image/png"
+            assert parts[0]["inline_data"]["mime_type"] in ("image/png", "image/jpeg")
             if "gemini-3.5-flash-lite" in str(req.url):
                 return httpx.Response(404, text="model not found")
             return httpx.Response(

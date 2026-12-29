@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from backend.config import Settings, get_settings
+from backend.db import list_studio_images
 from backend.models import StudioGenerateRequest, StudioImageOut
+from backend.services.face_likeness import score_studio_images_likeness
 from backend.services.studio_service import (
     cancel_studio_job,
     get_studio_job_status,
@@ -29,6 +31,18 @@ def api_list_studio_images(
     settings: Settings = Depends(get_settings),
 ) -> list[StudioImageOut]:
     return [StudioImageOut(**r) for r in list_all_studio_images(settings, q=q, lora=lora, mode=mode)]
+
+
+@router.get("/likeness")
+def api_get_studio_likeness(
+    limit: int = Query(default=60, ge=1, le=200),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    try:
+        imgs = list_studio_images(settings.db_path, limit=limit)
+        return score_studio_images_likeness(settings.db_path, imgs)
+    except Exception as exc:
+        return {"model": "", "error": str(exc)[:300], "scores": {}}
 
 
 @router.get("/file/{filename}")

@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
 from backend.config import Settings, get_settings
+from backend.db import get_train_job
 from backend.models import TrainJobOut, TrainPublishRequest, TrainStartRequest
+from backend.services.face_likeness import score_train_job_likeness
 from backend.services.train_service import (
     get_train_sample_path,
     list_all_train_jobs,
@@ -33,6 +35,20 @@ def api_get_train_job(job_id: str, settings: Settings = Depends(get_settings)) -
         return TrainJobOut(**poll_train_job(settings, job_id))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/jobs/{job_id}/likeness")
+def api_get_train_job_likeness(
+    job_id: str,
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    job = get_train_job(settings.db_path, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Train job not found: {job_id}")
+    try:
+        return score_train_job_likeness(settings.db_path, job)
+    except Exception as exc:
+        return {"enabled": False, "error": str(exc)[:300], "steps": {}}
 
 
 @router.post("/start", response_model=TrainJobOut)
