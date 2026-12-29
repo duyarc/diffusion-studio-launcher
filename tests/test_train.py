@@ -247,9 +247,27 @@ def test_build_moss_fizgig_config_and_scan(tmp_path: Path) -> None:
     assert cfg["lownoise_pct"] == "11:7:40:8:3"
     assert cfg["face_boost"] is True
     assert cfg["lora_sft"] is False
-    assert cfg["max_epochs"] == 71
-    assert cfg["total_steps"] == 71 * 21
+    assert cfg["max_epochs"] == 70
+    assert cfg["max_epochs"] % 3 == 1
+    assert cfg["total_steps"] == 70 * 21
+    assert cfg["save_every_epochs"] % 3 == 0
+    assert cfg["sample_every_epochs"] % 3 == 0
     assert all("trieudang, young woman" in p for p in cfg["prompts"])
+
+    # Verify alignment snaps raw=60 -> 61 (40% #2) and interval=10 -> 9 (multiple of 3)
+    cfg25 = build_moss_fizgig_config(
+        run_name="align_check",
+        trigger_word="ohwx",
+        dataset_dir="/tmp/ds",
+        image_count=25,
+        steps=1500,
+        save_every=250,
+        sample_every=250,
+    )
+    assert cfg25["max_epochs"] == 61
+    assert cfg25["max_epochs"] % 3 == 1
+    assert cfg25["save_every_epochs"] == 9
+    assert cfg25["sample_every_epochs"] == 9
 
     # Style mode switches to CAME without face boost
     st = build_moss_fizgig_config(
