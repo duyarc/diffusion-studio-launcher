@@ -81,9 +81,9 @@ def build_moss_aitoolkit_yaml(
         ]
     else:
         prompts = [
-            f"{char_prefix}, close-up editorial portrait looking directly at camera, calm natural gaze with subtle closed-mouth smile, wearing a plain olive knit sweater, soft window daylight, clean neutral wall background, photorealistic",
-            f"{char_prefix}, medium shot at three-quarter angle wearing a white linen shirt in a sunlit cafe, relaxed natural expression, soft bokeh, photorealistic",
-            f"{char_prefix}, full body shot standing outdoors on a quiet city sidewalk, wearing a casual beige blazer and jeans, soft golden hour light, photorealistic",
+            f"{char_prefix}, close-up editorial portrait looking directly at camera, calm natural gaze with subtle closed-mouth smile, wearing a white V-neck blouse with slightly open neckline, soft window daylight, clean neutral wall background, photorealistic",
+            f"{char_prefix}, medium shot at three-quarter angle in a sunlit cafe, wearing a relaxed white linen button-up shirt with top buttons casually unbuttoned showing a subtle open neckline, natural soft expression, shallow depth of field, photorealistic",
+            f"{char_prefix}, full body shot standing outdoors on a quiet sunlit city street, wearing a fitted white square-neck top with subtle low neckline and high-waisted light blue jeans, soft golden hour light, natural candid pose, photorealistic",
         ]
 
     model_cfg: dict[str, Any] = {
