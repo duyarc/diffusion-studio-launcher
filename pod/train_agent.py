@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import json
 import os
 import re
 import secrets
@@ -336,6 +338,39 @@ class _TrainRunner:
                 with self._lock:
                     self.auto_published = {**uploaded[-1], "all_uploaded": uploaded}
                     self.last_activity_ts = time.monotonic()
+
+            with self._lock:
+                jid = self.job_id or ""
+                loss_val = self.loss
+                started = self.started_ts
+                cur_step = self.current_step
+                auto_pub = self.auto_published
+                logs_tail = list(self.logs)[-120:]
+            if jid:
+                run_dir = TRAIN_WORKSPACE / "output" / run_name
+                elapsed_s = round(max(0.0, time.time() - started), 1) if started is not None else 0.0
+                summary = {
+                    "job_id": jid,
+                    "run_name": run_name,
+                    "status": "completed",
+                    "current_step": cur_step,
+                    "total_steps": total_steps,
+                    "loss": loss_val,
+                    "elapsed_s": elapsed_s,
+                    "checkpoints": scan_checkpoints(run_dir, total_steps),
+                    "samples": scan_samples(run_dir),
+                    "auto_published": auto_pub,
+                    "logs_tail": logs_tail,
+                }
+                try:
+                    ok = _upload_run_artifacts_to_hf(jid, run_name, summary)
+                    if ok:
+                        with self._lock:
+                            self.logs.append(f"[auto-publish] Synced samples & metadata -> train_runs/{jid}/")
+                            self.last_activity_ts = time.monotonic()
+                except Exception as exc:
+                    with self._lock:
+                        self.logs.append(f"[auto-publish] Failed syncing samples/meta: {exc}")
         except Exception as exc:
             with self._lock:
                 self.logs.append(f"[auto-publish] Failed: {exc}")
@@ -545,6 +580,41 @@ def _upload_checkpoint_to_hf(run_name: str, filename: str, repo_path: str) -> di
         "sha256": sha256,
         "size_bytes": size_bytes,
     }
+
+
+def _upload_run_artifacts_to_hf(job_id: str, run_name: str, summary: dict[str, Any]) -> bool:
+    repo_id = (os.getenv("HF_PRIVATE_REPO") or "").strip()
+    token = (os.getenv("HF_TOKEN") or "").strip()
+    if not repo_id or not token:
+        return False
+    from huggingface_hub import HfApi
+
+    api = HfApi(token=token)
+    run_dir = _resolve_under(TRAIN_WORKSPACE / "output", run_name)
+    samples_dir = run_dir / "samples"
+    if samples_dir.exists() and samples_dir.is_dir():
+        has_images = any(
+            p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")
+            for p in samples_dir.iterdir()
+        )
+        if has_images:
+            api.upload_folder(
+                folder_path=str(samples_dir),
+                path_in_repo=f"train_runs/{job_id}/samples",
+                repo_id=repo_id,
+                repo_type="model",
+                allow_patterns=["*.jpg", "*.jpeg", "*.png", "*.webp"],
+                commit_message=f"Upload samples for {run_name} ({job_id})",
+            )
+    meta_bytes = json.dumps(summary, ensure_ascii=False, indent=2).encode("utf-8")
+    api.upload_file(
+        path_or_fileobj=io.BytesIO(meta_bytes),
+        path_in_repo=f"train_runs/{job_id}/meta.json",
+        repo_id=repo_id,
+        repo_type="model",
+        commit_message=f"Upload run metadata for {run_name} ({job_id})",
+    )
+    return True
 
 
 @app.post("/train/publish", dependencies=[Depends(verify_auth)])

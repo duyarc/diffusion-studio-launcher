@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import re
 import shutil
 import uuid
@@ -80,9 +81,9 @@ def build_moss_aitoolkit_yaml(
         ]
     else:
         prompts = [
-            f"{char_prefix}, close-up portrait smiling softly, natural daylight, neutral backdrop, photorealistic",
-            f"{char_prefix}, half body shot wearing a white linen shirt in a sunlit cafe, 3/4 view, photorealistic",
-            f"{char_prefix}, full body shot standing outdoors on a city sidewalk, casual outfit, soft golden light",
+            f"{char_prefix}, close-up editorial portrait looking directly at camera, calm natural gaze with subtle closed-mouth smile, wearing a plain olive knit sweater, soft window daylight, clean neutral wall background, photorealistic",
+            f"{char_prefix}, medium shot at three-quarter angle wearing a white linen shirt in a sunlit cafe, relaxed natural expression, soft bokeh, photorealistic",
+            f"{char_prefix}, full body shot standing outdoors on a quiet city sidewalk, wearing a casual beige blazer and jeans, soft golden hour light, photorealistic",
         ]
 
     model_cfg: dict[str, Any] = {
@@ -377,11 +378,149 @@ def start_train_job(
         raise
 
 
+def _register_auto_published_loras(
+    settings: Settings,
+    job: dict[str, Any],
+    auto_pub: dict[str, Any],
+    fallback_step: int,
+) -> tuple[int | None, int]:
+    raw_entries = auto_pub.get("all_uploaded")
+    entries = (
+        [e for e in raw_entries if isinstance(e, dict) and e.get("mirrored_hf_path")]
+        if isinstance(raw_entries, list)
+        else []
+    )
+    if not entries:
+        entries = [auto_pub]
+    existing_by_path = {
+        (r.get("mirrored_hf_path") or "").strip(): r
+        for r in list_loras(settings.db_path)
+        if (r.get("mirrored_hf_path") or "").strip()
+    }
+    last_lora_id: int | None = None
+    last_step_num = 0
+    for entry in entries:
+        uploaded_path = str(entry["mirrored_hf_path"]).strip()
+        step_num = int(entry.get("step") or fallback_step or job.get("steps") or 0)
+        if uploaded_path in existing_by_path:
+            lora = existing_by_path[uploaded_path]
+        else:
+            lora = create_lora(
+                settings.db_path,
+                {
+                    "name": f"{job['lora_name']} (step {step_num})",
+                    "base_model": "MOSS Image",
+                    "source": "hf_private",
+                    "hf_repo_id": settings.hf_private_repo,
+                    "hf_filename": uploaded_path,
+                    "filename": Path(uploaded_path).name,
+                    "sha256": entry.get("sha256"),
+                    "size_bytes": entry.get("size_bytes"),
+                    "trigger_words": [job["trigger_word"]],
+                    "mirrored_hf_path": uploaded_path,
+                },
+            )
+            existing_by_path[uploaded_path] = lora
+        if step_num >= last_step_num:
+            last_step_num = step_num
+            last_lora_id = int(lora["id"])
+    return last_lora_id, last_step_num
+
+
+def _fetch_hf_run_meta(settings: Settings, job_id: str) -> dict[str, Any] | None:
+    token = settings.hf_token.strip()
+    repo = settings.hf_private_repo.strip()
+    if not token or not repo:
+        return None
+    try:
+        from huggingface_hub import hf_hub_download
+
+        path = hf_hub_download(
+            repo_id=repo,
+            filename=f"train_runs/{job_id}/meta.json",
+            repo_type="model",
+            token=token,
+        )
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _download_hf_sample_file(settings: Settings, job_id: str, filename: str, dest: Path) -> bool:
+    token = settings.hf_token.strip()
+    repo = settings.hf_private_repo.strip()
+    if not token or not repo:
+        return False
+    try:
+        from huggingface_hub import hf_hub_download
+
+        src = hf_hub_download(
+            repo_id=repo,
+            filename=f"train_runs/{job_id}/samples/{filename}",
+            repo_type="model",
+            token=token,
+        )
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+        return dest.exists() and dest.stat().st_size > 0
+    except Exception:
+        return False
+
+
+def sync_train_job_from_hf(settings: Settings, job: dict[str, Any]) -> dict[str, Any]:
+    """Pull archived samples, run metadata, and auto-published LoRAs from HF Private."""
+    job_id = str(job["id"])
+    meta = _fetch_hf_run_meta(settings, job_id)
+    if not meta:
+        return job
+
+    raw_samples = list(meta.get("samples") or [])
+    sdir = train_samples_dir(settings.db_path, job_id)
+    for grp in raw_samples:
+        for im in grp.get("images") or []:
+            fname = str(im.get("filename") or "")
+            if not fname or "/" in fname or "\\" in fname or ".." in fname:
+                continue
+            dest = sdir / fname
+            if dest.exists() and dest.stat().st_size > 0:
+                continue
+            _download_hf_sample_file(settings, job_id, fname, dest)
+
+    decorated = _decorate_samples(job_id, raw_samples)
+    remote_status = str(meta.get("status") or "completed")
+    updates: dict[str, Any] = {
+        "status": remote_status,
+        "current_step": int(meta.get("current_step") or job.get("current_step") or 0),
+        "loss": meta.get("loss") if meta.get("loss") is not None else job.get("loss"),
+        "checkpoints": list(meta.get("checkpoints") or job.get("checkpoints") or []),
+        "samples": decorated or _decorate_samples(job_id, job.get("samples") or []),
+        "logs_tail": list(meta.get("logs_tail") or job.get("logs_tail") or []),
+    }
+    if remote_status in ("completed", "failed", "cancelled") and not job.get("finished_at"):
+        updates["finished_at"] = utc_now_iso()
+    auto_pub = meta.get("auto_published")
+    if isinstance(auto_pub, dict) and auto_pub.get("mirrored_hf_path"):
+        last_lora_id, last_step_num = _register_auto_published_loras(
+            settings,
+            job,
+            auto_pub,
+            int(meta.get("current_step") or job.get("steps") or 0),
+        )
+        if last_lora_id is not None:
+            updates["saved_lora_id"] = last_lora_id
+            updates["saved_step"] = last_step_num
+    updated = update_train_job(settings.db_path, job_id, **updates) or job
+    return updated
+
+
 def list_all_train_jobs(settings: Settings) -> list[dict[str, Any]]:
     jobs = list_train_jobs(settings.db_path, limit=30)
     out: list[dict[str, Any]] = []
     for j in jobs:
         sess = get_pod_session(settings.db_path, j["pod_id"]) if j.get("pod_id") else None
+        if j.get("status") in ("uploading", "running") and (not sess or sess.get("status") in ("terminated", "stopped")):
+            j = sync_train_job_from_hf(settings, j)
         out.append(
             {
                 **j,
@@ -409,11 +548,13 @@ def poll_train_job(
     logs_tail: list[str] = []
     elapsed_s = _parse_elapsed_s(job)
 
+    synced_live = False
     if sess and sess.get("status") not in ("terminated", "stopped") and job["status"] in ("uploading", "running"):
         try:
             with httpx.Client(timeout=6.0, transport=agent_transport) as http:
                 r = http.get(f"{sess['agent_url'].rstrip('/')}/train/status", headers=_agent_headers(sess))
             if r.status_code == 200:
+                synced_live = True
                 st = r.json()
                 raw_samples = list(st.get("samples") or [])
                 decorated = _decorate_samples(job_id, raw_samples)
@@ -441,42 +582,12 @@ def poll_train_job(
                     updates["finished_at"] = utc_now_iso()
                 auto_pub = st.get("auto_published")
                 if isinstance(auto_pub, dict) and auto_pub.get("mirrored_hf_path"):
-                    raw_entries = auto_pub.get("all_uploaded")
-                    entries = [e for e in raw_entries if isinstance(e, dict) and e.get("mirrored_hf_path")] if isinstance(raw_entries, list) else []
-                    if not entries:
-                        entries = [auto_pub]
-                    existing_by_path = {
-                        (r.get("mirrored_hf_path") or "").strip(): r
-                        for r in list_loras(settings.db_path)
-                        if (r.get("mirrored_hf_path") or "").strip()
-                    }
-                    last_lora_id: int | None = None
-                    last_step_num = 0
-                    for entry in entries:
-                        uploaded_path = str(entry["mirrored_hf_path"]).strip()
-                        step_num = int(entry.get("step") or st.get("current_step") or job.get("steps") or 0)
-                        if uploaded_path in existing_by_path:
-                            lora = existing_by_path[uploaded_path]
-                        else:
-                            lora = create_lora(
-                                settings.db_path,
-                                {
-                                    "name": f"{job['lora_name']} (step {step_num})",
-                                    "base_model": "MOSS Image",
-                                    "source": "hf_private",
-                                    "hf_repo_id": settings.hf_private_repo,
-                                    "hf_filename": uploaded_path,
-                                    "filename": Path(uploaded_path).name,
-                                    "sha256": entry.get("sha256"),
-                                    "size_bytes": entry.get("size_bytes"),
-                                    "trigger_words": [job["trigger_word"]],
-                                    "mirrored_hf_path": uploaded_path,
-                                },
-                            )
-                            existing_by_path[uploaded_path] = lora
-                        if step_num >= last_step_num:
-                            last_step_num = step_num
-                            last_lora_id = int(lora["id"])
+                    last_lora_id, last_step_num = _register_auto_published_loras(
+                        settings,
+                        job,
+                        auto_pub,
+                        int(st.get("current_step") or job.get("steps") or 0),
+                    )
                     if last_lora_id is not None:
                         updates["saved_lora_id"] = last_lora_id
                         updates["saved_step"] = last_step_num
@@ -485,7 +596,10 @@ def poll_train_job(
                 elapsed_s = float(st.get("elapsed_s") or elapsed_s)
         except Exception:
             pass
-    else:
+
+    if not synced_live and job["status"] in ("uploading", "running"):
+        job = sync_train_job_from_hf(settings, job)
+    elif not synced_live:
         job["samples"] = _decorate_samples(job_id, job.get("samples") or [])
 
     return {

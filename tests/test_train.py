@@ -672,3 +672,99 @@ def test_delete_lora_cleans_hf_private_file(tmp_path: Path, monkeypatch: Any) ->
         assert list_loras(s.db_path) == []
     finally:
         app.dependency_overrides.clear()
+
+
+def test_poll_train_job_offline_syncs_samples_and_loras_from_hf(tmp_path: Path, monkeypatch: Any) -> None:
+    import backend.services.train_service as ts
+
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    now = utc_now_iso()
+    create_pod_session(
+        s.db_path,
+        {
+            "pod_id": "pod_gone",
+            "name": "tpl-train-moss",
+            "gpu_id": "NVIDIA A40",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.59,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "agent_token": "tok_g",
+            "comfy_url": "https://pod_gone-8188.proxy.runpod.net",
+            "agent_url": "https://pod_gone-8189.proxy.runpod.net",
+            "status": "terminated",
+            "disk_gb": 60,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 10,
+            "created_at": now,
+            "terminated_at": now,
+            "last_activity_at": now,
+        },
+    )
+    create_train_job(
+        s.db_path,
+        {
+            "id": "tr_travel",
+            "dataset_id": "ds_t",
+            "dataset_name": "Travel DS",
+            "trigger_word": "trieudang",
+            "lora_name": "trieudang_v3",
+            "pod_id": "pod_gone",
+            "status": "running",
+        },
+    )
+
+    sample_bytes = b"\xff\xd8\xff\xe0offline_sample"
+    fake_meta = {
+        "job_id": "tr_travel",
+        "run_name": "trieudang_v3",
+        "status": "completed",
+        "current_step": 1500,
+        "total_steps": 1500,
+        "loss": 0.3912,
+        "checkpoints": [
+            {"filename": "trieudang_v3_000001000.safetensors", "step": 1000, "size_bytes": 100, "is_final": False},
+            {"filename": "trieudang_v3_000001250.safetensors", "step": 1250, "size_bytes": 110, "is_final": False},
+            {"filename": "trieudang_v3.safetensors", "step": 1500, "size_bytes": 120, "is_final": True},
+        ],
+        "samples": [
+            {"step": 1500, "images": [{"filename": "1800__000001500_0.jpg", "prompt_idx": 0}]},
+        ],
+        "logs_tail": ["step 1500/1500 loss=0.3912"],
+        "auto_published": {
+            "filename": "trieudang_v3.safetensors",
+            "step": 1500,
+            "mirrored_hf_path": "loras/trieudang_v3_step1500.safetensors",
+            "sha256": "aaa3",
+            "size_bytes": 120,
+            "all_uploaded": [
+                {"filename": "trieudang_v3_000001000.safetensors", "step": 1000, "mirrored_hf_path": "loras/trieudang_v3_step1000.safetensors", "sha256": "aaa1", "size_bytes": 100},
+                {"filename": "trieudang_v3_000001250.safetensors", "step": 1250, "mirrored_hf_path": "loras/trieudang_v3_step1250.safetensors", "sha256": "aaa2", "size_bytes": 110},
+                {"filename": "trieudang_v3.safetensors", "step": 1500, "mirrored_hf_path": "loras/trieudang_v3_step1500.safetensors", "sha256": "aaa3", "size_bytes": 120},
+            ],
+        },
+    }
+
+    monkeypatch.setattr(ts, "_fetch_hf_run_meta", lambda settings, jid: fake_meta if jid == "tr_travel" else None)
+
+    def fake_dl(settings: Settings, jid: str, fname: str, dest: Path) -> bool:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(sample_bytes)
+        return True
+
+    monkeypatch.setattr(ts, "_download_hf_sample_file", fake_dl)
+
+    polled = poll_train_job(s, "tr_travel")
+    assert polled["status"] == "completed"
+    assert polled["current_step"] == 1500
+    assert polled["saved_step"] == 1500
+    assert polled["samples"][0]["images"][0]["url"] == "/api/train/jobs/tr_travel/sample/1800__000001500_0.jpg"
+    loras = list_loras(s.db_path)
+    assert {l["filename"] for l in loras} == {
+        "trieudang_v3_step1000.safetensors",
+        "trieudang_v3_step1250.safetensors",
+        "trieudang_v3_step1500.safetensors",
+    }
+    local_sample = get_train_sample_path(s, "tr_travel", "1800__000001500_0.jpg")
+    assert local_sample.read_bytes() == sample_bytes
