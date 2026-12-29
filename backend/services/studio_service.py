@@ -23,10 +23,11 @@ from backend.db import (
     list_pod_sessions,
     list_studio_images,
 )
-from backend.models import HotLoadLoraRequest, StudioGenerateRequest
+from backend.models import HotLoadLoraRequest, StudioGenerateRequest, StudioHiresRequest
 from backend.services.comfy_client import (
     ComfyClient,
     build_flux2_edit_workflow,
+    build_moss_hires_workflow,
     build_moss_t2i_workflow,
 )
 from backend.services.pod_orchestrator import hot_load_lora
@@ -110,9 +111,16 @@ def _ensure_loras_on_pod(
     sess = get_pod_session(settings.db_path, pod_id)
 
     for spec in lora_specs:
-        fname = str(spec.filename or "").strip()
-        name = str(spec.name or "").strip()
-        saved_id = spec.id
+        if isinstance(spec, dict):
+            fname = str(spec.get("filename") or "").strip()
+            name = str(spec.get("name") or "").strip()
+            saved_id = spec.get("id")
+            strength = float(spec.get("strength", 0.9))
+        else:
+            fname = str(spec.filename or "").strip()
+            name = str(spec.name or "").strip()
+            saved_id = spec.id
+            strength = float(spec.strength)
         if saved_id is not None:
             found = get_lora(settings.db_path, int(saved_id))
             if found:
@@ -153,7 +161,7 @@ def _ensure_loras_on_pod(
                 "id": saved_id,
                 "name": name or matched,
                 "filename": matched,
-                "strength": float(spec.strength),
+                "strength": strength,
             }
         )
     return resolved
@@ -407,6 +415,162 @@ def start_studio_generation(
         _run()
     else:
         t = threading.Thread(target=_run, daemon=True, name="studio-gen")
+        t.start()
+
+    return get_studio_job_status() or {}
+
+
+def _calc_hires_dims(width: int, height: int, scale: float = 1.5) -> tuple[int, int]:
+    """Compute target dimensions aligned to multiples of 16, capped at ~2.65 MP for 20 GB VRAM safety."""
+    w = max(64, int(round((float(width) * float(scale)) / 16.0)) * 16)
+    h = max(64, int(round((float(height) * float(scale)) / 16.0)) * 16)
+    max_pixels = 2_650_000
+    if w * h > max_pixels:
+        ratio = (max_pixels / float(w * h)) ** 0.5
+        w = max(64, int((w * ratio) // 16) * 16)
+        h = max(64, int((h * ratio) // 16) * 16)
+    return w, h
+
+
+def start_studio_hires(
+    settings: Settings,
+    image_id: int,
+    req: StudioHiresRequest,
+    *,
+    comfy_transport: httpx.BaseTransport | None = None,
+    agent_transport: httpx.BaseTransport | None = None,
+    sync_for_test: bool = False,
+) -> dict[str, Any]:
+    """Upscale an existing Studio image using MOSS-Image Hires Fix while preserving its exact LoRAs."""
+    global _STUDIO_JOB
+    with _STUDIO_LOCK:
+        if _STUDIO_JOB and _STUDIO_JOB.get("status") in ("running", "cancelling"):
+            raise RuntimeError("Đang xử lý ảnh khác, vui lòng chờ xong hoặc dừng trước.")
+
+    src_row = get_studio_image(settings.db_path, image_id)
+    if not src_row:
+        raise KeyError("Không tìm thấy ảnh gốc trong Gallery.")
+    src_path = resolve_safe_studio_file(settings.db_path, src_row["filename"])
+    if not src_path.exists():
+        raise FileNotFoundError("File ảnh gốc không còn trên ổ đĩa.")
+    src_w = int(src_row["width"])
+    src_h = int(src_row["height"])
+    if src_w * src_h >= 2_200_000:
+        raise ValueError("Ảnh này đã ở độ phân giải cao.")
+
+    source_bytes = src_path.read_bytes()
+    source_ext = src_path.suffix.lstrip(".") or "png"
+    target_w, target_h = _calc_hires_dims(src_w, src_h, req.scale)
+    pod_id, comfy_url = _resolve_studio_pod(settings, req.pod_id)
+
+    cancel_ev = threading.Event()
+    job_state: dict[str, Any] = {
+        "job_id": uuid.uuid4().hex[:10],
+        "mode": "hires",
+        "pod_id": pod_id,
+        "status": "running",
+        "completed": 0,
+        "total": 1,
+        "current_label": f"Đang phóng to {target_w}×{target_h}...",
+        "errors": [],
+        "created_images": [],
+        "cancel_event": cancel_ev,
+    }
+    with _STUDIO_LOCK:
+        _STUDIO_JOB = job_state
+
+    def _run() -> None:
+        img_dir = studio_images_dir(settings.db_path)
+        try:
+            client = ComfyClient(comfy_url, transport=comfy_transport)
+            models = client.detect_moss_models()
+            use_lora_bypass = bool(
+                any(k in models["unet_name"].lower() for k in ("int8", "convrot", "fp8"))
+                and models.get("supports_lora_bypass")
+            )
+            use_slg = bool(models.get("supports_slg"))
+            orig_loras = list(src_row.get("loras") or [])
+            active_loras: list[dict[str, Any]] = []
+            if orig_loras:
+                with _STUDIO_LOCK:
+                    job_state["current_label"] = "Đang đồng bộ LoRA lên Pod..."
+                active_loras = _ensure_loras_on_pod(
+                    settings,
+                    pod_id,
+                    orig_loras,
+                    models.get("available_loras") or [],
+                    agent_transport=agent_transport,
+                )
+            if cancel_ev.is_set():
+                with _STUDIO_LOCK:
+                    job_state["status"] = "cancelled"
+                    job_state["current_label"] = "Đã dừng"
+                return
+            src_mime = "image/jpeg" if source_ext in ("jpg", "jpeg") else f"image/{source_ext}"
+            src_name = client.upload_image(
+                f"studio_hires_src_{uuid.uuid4().hex[:6]}.{source_ext}",
+                source_bytes,
+                content_type=src_mime,
+            )
+            use_steps = int(src_row.get("steps") or (30 if use_slg else 25))
+            use_cfg = float(src_row.get("cfg") or (4.0 if use_slg else 2.5))
+            use_seed = int(src_row.get("seed") or random.randint(1, 2**31 - 1))
+            with _STUDIO_LOCK:
+                job_state["current_label"] = f"Đang phóng to {target_w}×{target_h}..."
+            wf = build_moss_hires_workflow(
+                unet_name=models["unet_name"],
+                clip_name=models["clip_name"],
+                vae_name=models["vae_name"],
+                source_filename=src_name,
+                prompt=str(src_row.get("prompt") or ""),
+                negative_prompt=str(src_row.get("negative_prompt") or ""),
+                loras=active_loras,
+                width=target_w,
+                height=target_h,
+                steps=use_steps,
+                cfg=use_cfg,
+                denoise=float(req.denoise),
+                seed=use_seed,
+                use_lora_bypass=use_lora_bypass,
+                use_slg=use_slg,
+                sampler_name=("res_multistep" if use_slg else "er_sde"),
+            )
+            png_bytes = client.queue_and_fetch_image(wf)
+            fname = f"hires_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
+            (img_dir / fname).write_bytes(png_bytes)
+            row = create_studio_image(
+                settings.db_path,
+                {
+                    "filename": fname,
+                    "mode": "create",
+                    "preset_id": src_row["preset_id"],
+                    "preset_name": src_row["preset_name"],
+                    "prompt": str(src_row.get("prompt") or ""),
+                    "negative_prompt": str(src_row.get("negative_prompt") or ""),
+                    "loras": active_loras,
+                    "width": target_w,
+                    "height": target_h,
+                    "steps": use_steps,
+                    "cfg": use_cfg,
+                    "seed": use_seed,
+                    "source_image_id": image_id,
+                },
+            )
+            with _STUDIO_LOCK:
+                job_state["created_images"].append(decorate_studio_image(row))
+                job_state["completed"] = 1
+                job_state["status"] = "done"
+                job_state["current_label"] = "Hoàn tất"
+        except Exception as exc:
+            with _STUDIO_LOCK:
+                job_state["status"] = "failed"
+                job_state["current_label"] = str(exc)
+                job_state["errors"].append(str(exc))
+
+    if sync_for_test:
+        _run()
+    else:
+        t = threading.Thread(target=_run, daemon=True, name="studio-hires")
         t.start()
 
     return get_studio_job_status() or {}

@@ -1987,6 +1987,11 @@
       flex-direction: column;
       gap: 8px;
     }
+    .lb-primary-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
     .lb-acts-row {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
@@ -3557,7 +3562,11 @@
           if (live.stage === "ready") {
             const pend = state.pendingAutoStudio;
             state.pendingAutoStudio = null;
-            _triggerStudioGenerate({ ...pend, pod_id: live.session.pod_id });
+            if (pend.hiresImageId) {
+              _triggerStudioHires(pend.hiresImageId, live.session.pod_id);
+            } else {
+              _triggerStudioGenerate({ ...pend, pod_id: live.session.pod_id });
+            }
           } else if (["terminated", "stopped"].includes(live.stage) || (live.error && String(live.error).includes("crash-loop"))) {
             state.pendingAutoStudio = null;
             renderStudioProgress();
@@ -4044,8 +4053,17 @@
         </div>
       `;
 
+      const canHires = (Number(im.width || 0) * Number(im.height || 0)) < 2200000;
+      const hw = Math.round((Number(im.width || 0) * 1.5) / 16) * 16;
+      const hh = Math.round((Number(im.height || 0) * 1.5) / 16) * 16;
+      const primaryHtml = canHires
+        ? `<div class="lb-primary-row">
+            <button type="button" class="btn-sm" onclick="reuseStudioImageSettings(${im.id})">Dùng lại thiết lập</button>
+            <button type="button" class="btn-primary btn-sm" title="Hires Fix 1.5× (${hw}×${hh}) dùng đúng LoRA gốc, lưu thành ảnh mới" onclick="startStudioHires(${im.id})">Phóng to 1.5×</button>
+          </div>`
+        : `<button type="button" class="btn-primary btn-block" onclick="reuseStudioImageSettings(${im.id})">Dùng lại thiết lập</button>`;
       $("lb-ins-foot").innerHTML = `
-        <button type="button" class="btn-primary btn-block" onclick="reuseStudioImageSettings(${im.id})">Dùng lại thiết lập</button>
+        ${primaryHtml}
         <div class="lb-acts-row">
           <button type="button" class="btn-sm" onclick="closeLightbox();editFromGallery(${im.id})">Sửa</button>
           <a class="btn-sm" href="${esc(im.url)}" download="${esc(im.filename)}">Tải về</a>
@@ -7071,6 +7089,58 @@
         state.studioJob = await api("/api/studio/generate", {
           method: "POST",
           body: JSON.stringify(payload),
+        });
+        renderStudioProgress();
+        startStudioPolling();
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function startStudioHires(imageId) {
+      const running = state.studioJob && ["running", "cancelling"].includes(state.studioJob.status);
+      if (running || state.pendingAutoStudio) {
+        return showToast("Đang xử lý ảnh khác, vui lòng chờ xong.", true);
+      }
+      const im = (state.studioImages || []).find((x) => Number(x.id) === Number(imageId));
+      if (!im) return;
+      if (!state.launchingPod) {
+        try { await loadSessions(); } catch {}
+      }
+      const matchPod = state.sessions.find((s) => {
+        if (["terminated", "stopped", "error"].includes(s.status)) return false;
+        const nameLow = String(s.name || "").toLowerCase();
+        if (nameLow.includes("train")) return false;
+        return s.preset_id === im.preset_id;
+      });
+      closeLightbox();
+      if (!matchPod) {
+        state.pendingAutoStudio = { hiresImageId: im.id, preset_id: im.preset_id };
+        renderStudioProgress();
+        const sess = await launchTemplate("tpl-studio-moss", {
+          preset_id: im.preset_id,
+          lora_ids: (im.loras || []).map((l) => l.id).filter(Boolean),
+        }, { stayOnTab: true, openDrawer: false });
+        if (!sess) {
+          state.pendingAutoStudio = null;
+          renderStudioProgress();
+        }
+        return;
+      }
+      if (matchPod.status !== "ready") {
+        state.pendingAutoStudio = { hiresImageId: im.id, preset_id: im.preset_id };
+        state.activePodId = matchPod.pod_id;
+        startPolling();
+        renderStudioProgress();
+        showToast("Sẽ tự động phóng to ngay khi máy sẵn sàng.");
+        return;
+      }
+      await _triggerStudioHires(im.id, matchPod.pod_id);
+    }
+
+    async function _triggerStudioHires(imageId, podId) {
+      try {
+        state.studioJob = await api(`/api/studio/images/${imageId}/hires`, {
+          method: "POST",
+          body: JSON.stringify({ scale: 1.5, denoise: 0.30, pod_id: podId }),
         });
         renderStudioProgress();
         startStudioPolling();

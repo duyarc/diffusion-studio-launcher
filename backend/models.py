@@ -401,6 +401,12 @@ class StudioGenerateRequest(BaseModel):
     mask_image_b64: str | None = None
 
 
+class StudioHiresRequest(BaseModel):
+    scale: float = Field(default=1.5, ge=1.2, le=2.0)
+    denoise: float = Field(default=0.30, ge=0.10, le=0.60)
+    pod_id: str | None = None
+
+
 class StudioImageOut(BaseModel):
     id: int
     filename: str

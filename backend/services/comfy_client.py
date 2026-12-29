@@ -415,6 +415,67 @@ def build_moss_t2i_workflow(
     return wf
 
 
+def build_moss_hires_workflow(
+    *,
+    unet_name: str,
+    clip_name: str,
+    vae_name: str,
+    source_filename: str,
+    prompt: str,
+    negative_prompt: str = "",
+    loras: list[dict[str, Any]] | None = None,
+    width: int = 1344,
+    height: int = 1728,
+    steps: int = 30,
+    cfg: float = 4.0,
+    denoise: float = 0.30,
+    seed: int | None = None,
+    use_lora_bypass: bool = False,
+    use_slg: bool = False,
+    sampler_name: str = "res_multistep",
+) -> dict[str, Any]:
+    """Build MOSS-Image Hires Fix (img2img) graph preserving original LoRAs & strengths."""
+    wf = build_moss_t2i_workflow(
+        unet_name=unet_name,
+        clip_name=clip_name,
+        vae_name=vae_name,
+        prompt=prompt,
+        negative_prompt=negative_prompt,
+        loras=loras,
+        width=width,
+        height=height,
+        steps=steps,
+        cfg=cfg,
+        seed=seed,
+        use_lora_bypass=use_lora_bypass,
+        use_slg=use_slg,
+        sampler_name=sampler_name,
+    )
+    wf.pop("6", None)
+    wf["20"] = {
+        "class_type": "LoadImage",
+        "inputs": {"image": source_filename},
+    }
+    wf["21"] = {
+        "class_type": "ImageScale",
+        "inputs": {
+            "image": ["20", 0],
+            "upscale_method": "lanczos",
+            "width": int(width),
+            "height": int(height),
+            "crop": "disabled",
+        },
+    }
+    wf["22"] = {
+        "class_type": "VAEEncode",
+        "inputs": {"pixels": ["21", 0], "vae": ["3", 0]},
+    }
+    wf["7"]["inputs"]["latent_image"] = ["22", 0]
+    wf["7"]["inputs"]["denoise"] = float(denoise)
+    wf["9"]["inputs"]["filename_prefix"] = "studio_hires"
+    return wf
+
+
 def build_flux2_edit_workflow(
     *,
     unet_name: str,

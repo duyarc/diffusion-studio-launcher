@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 
 from backend.config import Settings, get_settings
 from backend.db import list_studio_images
-from backend.models import StudioGenerateRequest, StudioImageOut
+from backend.models import StudioGenerateRequest, StudioHiresRequest, StudioImageOut
 from backend.services.face_likeness import score_studio_images_likeness
 from backend.services.studio_service import (
     cancel_studio_job,
@@ -18,6 +18,7 @@ from backend.services.studio_service import (
     remove_studio_image,
     resolve_safe_studio_file,
     start_studio_generation,
+    start_studio_hires,
 )
 
 router = APIRouter(prefix="/api/studio", tags=["studio"])
@@ -77,6 +78,25 @@ def api_generate_studio(
 ) -> dict[str, Any]:
     try:
         return start_studio_generation(settings, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/images/{image_id}/hires")
+def api_hires_studio_image(
+    image_id: int,
+    payload: StudioHiresRequest | None = None,
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    req = payload or StudioHiresRequest()
+    try:
+        return start_studio_hires(settings, image_id, req)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except FileNotFoundError as exc:

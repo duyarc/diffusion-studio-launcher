@@ -292,3 +292,118 @@ def test_studio_edit_with_source_and_mask(tmp_path: Path) -> None:
     imgs = list_all_studio_images(s, mode="edit")
     assert len(imgs) == 1
     assert remove_studio_image(s, imgs[0]["id"]) is True
+
+
+def test_studio_hires_preserves_loras_and_creates_new_image(tmp_path: Path) -> None:
+    import json
+    from backend.db import create_studio_image
+    from backend.models import StudioHiresRequest
+    from backend.services.studio_service import start_studio_hires, studio_images_dir
+
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    now = utc_now_iso()
+    create_pod_session(
+        s.db_path,
+        {
+            "pod_id": "pod_moss_hr",
+            "name": "tpl-studio-moss",
+            "gpu_id": "NVIDIA RTX PRO 4000 Blackwell",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.57,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "agent_token": "tok_hr",
+            "comfy_url": "https://pod_moss_hr-8188.proxy.runpod.net",
+            "agent_url": "https://pod_moss_hr-8189.proxy.runpod.net",
+            "status": "ready",
+            "disk_gb": 45,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 8,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+
+    img_dir = studio_images_dir(s.db_path)
+    orig_bytes = b"\x89PNG\r\n\x1a\norig"
+    (img_dir / "orig.png").write_bytes(orig_bytes)
+    orig_row = create_studio_image(
+        s.db_path,
+        {
+            "filename": "orig.png",
+            "mode": "create",
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "prompt": "trieudang, young woman portrait",
+            "negative_prompt": "blurry",
+            "loras": [{"id": None, "name": "trieudang_moss (step 1260)", "filename": "trieudang_moss_step1260.safetensors", "strength": 1.2}],
+            "width": 896,
+            "height": 1152,
+            "steps": 30,
+            "cfg": 4.0,
+            "seed": 12345,
+        },
+    )
+
+    submitted_wf: dict[str, object] = {}
+
+    def comfy_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/object_info/UNETLoader":
+            return httpx.Response(200, json={"UNETLoader": {"input": {"required": {"unet_name": [["snofs_moss_int8_convrot.safetensors"]]}}}})
+        if req.url.path == "/object_info/CLIPLoader":
+            return httpx.Response(200, json={"CLIPLoader": {"input": {"required": {"clip_name": [["qwen3.5_9b.safetensors"]]}}}})
+        if req.url.path == "/object_info/VAELoader":
+            return httpx.Response(200, json={"VAELoader": {"input": {"required": {"vae_name": [["flux2-vae.safetensors"]]}}}})
+        if req.url.path == "/object_info/LoraLoaderModelOnly":
+            return httpx.Response(200, json={"LoraLoaderModelOnly": {"input": {"required": {"lora_name": [["trieudang_moss_step1260.safetensors"]]}}}})
+        if req.url.path == "/object_info/LoraLoaderBypassModelOnly":
+            return httpx.Response(200, json={"LoraLoaderBypassModelOnly": {}})
+        if req.url.path == "/object_info/SkipLayerGuidanceDiTSimple":
+            return httpx.Response(200, json={"SkipLayerGuidanceDiTSimple": {}})
+        if req.url.path == "/upload/image":
+            return httpx.Response(200, json={"name": "up_hr.png", "subfolder": ""})
+        if req.url.path == "/prompt":
+            submitted_wf.update(json.loads(req.content.decode())["prompt"])
+            return httpx.Response(200, json={"prompt_id": "p_hr_1"})
+        if req.url.path == "/history/p_hr_1":
+            return httpx.Response(200, json={"p_hr_1": {"status": {"status_str": "success"}, "outputs": {"9": {"images": [{"filename": "hr.png", "subfolder": "", "type": "output"}]}}}})
+        if req.url.path == "/view":
+            return httpx.Response(200, content=b"\x89PNG\r\n\x1a\nhires", headers={"content-type": "image/png"})
+        return httpx.Response(404)
+
+    job = start_studio_hires(
+        s,
+        orig_row["id"],
+        StudioHiresRequest(scale=1.5, denoise=0.30, pod_id="pod_moss_hr"),
+        comfy_transport=httpx.MockTransport(comfy_handler),
+        sync_for_test=True,
+    )
+    assert job["status"] == "done"
+    assert submitted_wf["20"]["class_type"] == "LoadImage"  # type: ignore[index]
+    assert submitted_wf["21"]["class_type"] == "ImageScale"  # type: ignore[index]
+    assert submitted_wf["21"]["inputs"]["width"] == 1344  # type: ignore[index]
+    assert submitted_wf["21"]["inputs"]["height"] == 1728  # type: ignore[index]
+    assert submitted_wf["21"]["inputs"]["upscale_method"] == "lanczos"  # type: ignore[index]
+    assert submitted_wf["22"]["class_type"] == "VAEEncode"  # type: ignore[index]
+    assert submitted_wf["10"]["class_type"] == "LoraLoaderBypassModelOnly"  # type: ignore[index]
+    assert submitted_wf["10"]["inputs"]["lora_name"] == "trieudang_moss_step1260.safetensors"  # type: ignore[index]
+    assert submitted_wf["10"]["inputs"]["strength_model"] == 1.2  # type: ignore[index]
+    assert submitted_wf["7"]["inputs"]["denoise"] == 0.30  # type: ignore[index]
+
+    all_imgs = list_all_studio_images(s)
+    assert len(all_imgs) == 2
+    hr_img = next(x for x in all_imgs if x["id"] != orig_row["id"])
+    assert hr_img["filename"].startswith("hires_")
+    assert hr_img["width"] == 1344 and hr_img["height"] == 1728
+    assert hr_img["source_image_id"] == orig_row["id"]
+    assert hr_img["loras"][0]["strength"] == 1.2
+
+    # Double-upscale of >= 2.2 MP image is rejected with HTTP 400
+    app.dependency_overrides[get_settings] = lambda: s
+    try:
+        client = TestClient(app)
+        r_dup = client.post(f"/api/studio/images/{hr_img['id']}/hires", json={"scale": 1.5, "denoise": 0.30})
+        assert r_dup.status_code == 400
+    finally:
+        app.dependency_overrides.clear()
