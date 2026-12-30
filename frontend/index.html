@@ -1851,7 +1851,7 @@
       white-space: nowrap;
     }
     .st-card.nsfw-blur img {
-      filter: blur(24px) brightness(0.72);
+      filter: blur(24px) brightness(0.76);
       transform: scale(1.12);
       transition: filter 0.2s ease, transform 0.2s ease;
     }
@@ -1859,39 +1859,10 @@
     .st-card.nsfw-blur .st-like-pill {
       display: none;
     }
-    .st-nsfw-veil,
-    .lb-nsfw-veil {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: rgba(8, 11, 18, 0.22);
-      z-index: 3;
-      cursor: pointer;
-    }
-    .st-nsfw-chip {
-      padding: 5px 10px;
-      border-radius: 999px;
-      background: rgba(12, 16, 23, 0.78);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
-      color: #f3f4f6;
-      font-size: 11.5px;
-      font-weight: 600;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      white-space: nowrap;
-    }
     .lb-stage.nsfw-blur img {
-      filter: blur(28px) brightness(0.68);
+      filter: blur(28px) brightness(0.72);
       transform: scale(1.06);
       cursor: pointer;
-    }
-    .lb-nsfw-veil {
-      display: none;
-    }
-    .lb-stage.nsfw-blur .lb-nsfw-veil {
-      display: flex;
     }
     .lb-inspector {
       display: none;
@@ -2803,10 +2774,7 @@
     <div id="lightbox-inspector" class="lb-inspector" onclick="event.stopPropagation()">
       <div id="lb-stage" class="lb-stage">
         <button id="lb-prev" class="lb-nav prev" type="button" aria-label="Ảnh trước" onclick="stepStudioLightbox(-1)">‹</button>
-        <img id="lb-ins-img" alt="Preview" />
-        <div id="lb-nsfw-veil" class="lb-nsfw-veil" onclick="toggleStudioNsfwBlur(state.lightboxStudioId)">
-          <span class="st-nsfw-chip">NSFW · Bấm để xem</span>
-        </div>
+        <img id="lb-ins-img" alt="Preview" onclick="handleLightboxImgClick()" />
         <button id="lb-next" class="lb-nav next" type="button" aria-label="Ảnh sau" onclick="stepStudioLightbox(1)">›</button>
       </div>
       <div class="lb-side">
@@ -4119,6 +4087,15 @@
       if (Number(state.lightboxStudioId) === id) {
         const idx = (state.studioImages || []).findIndex((x) => Number(x.id) === id);
         if (idx >= 0) renderStudioLightbox(state.studioImages[idx], idx);
+      }
+    }
+
+    function handleLightboxImgClick() {
+      const id = Number(state.lightboxStudioId);
+      if (!id) return;
+      const im = (state.studioImages || []).find((x) => Number(x.id) === id);
+      if (im && isStudioImageBlurred(im)) {
+        toggleStudioNsfwBlur(id);
       }
     }
 
@@ -7149,7 +7126,6 @@
         return `
         <div class="st-card${blurred ? " nsfw-blur" : ""}" onclick="handleStudioCardClick(${im.id})">
           <img src="${esc(im.url)}" alt="${esc(im.prompt)}" loading="lazy" />
-          ${blurred ? `<div class="st-nsfw-veil"><span class="st-nsfw-chip">NSFW · Bấm để xem</span></div>` : ""}
           ${im.mode === "edit" ? `<span class="st-card-mode">Sửa</span>` : ""}
           <div class="st-card-acts">
             <button class="ds-act-btn" title="Sửa ảnh này" onclick="event.stopPropagation();editFromGallery(${im.id})">✎</button>
