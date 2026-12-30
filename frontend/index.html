@@ -2436,7 +2436,10 @@
                 <option value="">Tất cả LoRA</option>
               </select>
             </div>
-            <span id="st-count-label" class="dim mono" style="font-size:12px;">0 ảnh</span>
+            <div class="row-flex" style="gap:8px;align-items:center;">
+              <button id="btn-st-reblur" type="button" class="btn-ghost btn-sm" style="display:none;padding:3px 9px;font-size:12px;" title="Làm mờ lại tất cả ảnh NSFW (phím H)" onclick="reblurAllStudioImages()">Ẩn</button>
+              <span id="st-count-label" class="dim mono" style="font-size:12px;">0 ảnh</span>
+            </div>
           </div>
 
           <div id="st-prog-bar" class="ds-prog">
@@ -4099,6 +4102,24 @@
       }
     }
 
+    function syncStudioReblurBtn() {
+      const btn = $("btn-st-reblur");
+      if (!btn) return;
+      const n = state.unblurredStudioIds.size;
+      btn.style.display = n > 0 ? "" : "none";
+      btn.textContent = `Ẩn (${n})`;
+    }
+
+    function reblurAllStudioImages() {
+      if (state.unblurredStudioIds.size === 0) return;
+      state.unblurredStudioIds.clear();
+      renderStudioGallery();
+      if ($("lightbox")?.classList.contains("open") && state.lightboxStudioId != null) {
+        const idx = (state.studioImages || []).findIndex((x) => Number(x.id) === Number(state.lightboxStudioId));
+        if (idx >= 0) renderStudioLightbox(state.studioImages[idx], idx);
+      }
+    }
+
     function renderStudioLightbox(im, idx) {
       const total = (state.studioImages || []).length;
       $("lb-ins-img").src = im.url;
@@ -4224,6 +4245,7 @@
       const nextId = list[cur + 1]?.id ?? list[cur - 1]?.id ?? null;
       try {
         await api(`/api/studio/images/${imageId}`, { method: "DELETE" });
+        state.unblurredStudioIds.delete(Number(imageId));
         await loadStudioImages();
         if (nextId != null && state.studioImages.some((x) => Number(x.id) === Number(nextId))) {
           openStudioLightbox(nextId);
@@ -4234,6 +4256,15 @@
     }
 
     document.addEventListener("keydown", (e) => {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "h" || e.key === "H")) {
+        const tag = (document.activeElement?.tagName || "").toUpperCase();
+        const editable = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable;
+        if (!editable && state.unblurredStudioIds.size > 0) {
+          e.preventDefault();
+          reblurAllStudioImages();
+          return;
+        }
+      }
       if (!$("lightbox")?.classList.contains("open")) return;
       if (e.key === "Escape") closeLightbox();
       else if (state.lightboxStudioId != null && e.key === "ArrowLeft") stepStudioLightbox(-1);
@@ -7093,6 +7124,7 @@
     }
 
     function renderStudioGallery() {
+      syncStudioReblurBtn();
       const grid = $("st-grid");
       const cnt = $("st-count-label");
       if (cnt) cnt.textContent = `${state.studioImages.length} ảnh`;
@@ -7128,6 +7160,7 @@
           <img src="${esc(im.url)}" alt="${esc(im.prompt)}" loading="lazy" />
           ${im.mode === "edit" ? `<span class="st-card-mode">Sửa</span>` : ""}
           <div class="st-card-acts">
+            ${im.is_nsfw && !blurred ? `<button class="ds-act-btn" title="Làm mờ lại" onclick="event.stopPropagation();toggleStudioNsfwBlur(${im.id})"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 20c-7 0-11-8-11-8a21.77 21.77 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg></button>` : ""}
             <button class="ds-act-btn" title="Sửa ảnh này" onclick="event.stopPropagation();editFromGallery(${im.id})">✎</button>
             <a class="ds-act-btn" title="Tải về" href="${esc(im.url)}" download="${esc(im.filename)}" onclick="event.stopPropagation()">↓</a>
             <button class="ds-act-btn del" title="Xóa" onclick="event.stopPropagation();deleteStudioImage(${im.id})">×</button>
@@ -7142,6 +7175,7 @@
       if (!confirm("Xóa ảnh này khỏi Gallery?")) return;
       try {
         await api(`/api/studio/images/${id}`, { method: "DELETE" });
+        state.unblurredStudioIds.delete(Number(id));
         await loadStudioImages();
       } catch (e) { showToast(e.message, true); }
     }
