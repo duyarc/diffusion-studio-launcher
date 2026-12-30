@@ -30,7 +30,16 @@ from backend.services.comfy_client import (
     build_moss_hires_workflow,
     build_moss_t2i_workflow,
 )
+from backend.services.nsfw_detector import detect_nsfw_file
 from backend.services.pod_orchestrator import hot_load_lora
+
+
+def _detect_nsfw_safe(db_path: Path, image_path: Path) -> tuple[bool | None, float | None]:
+    try:
+        res = detect_nsfw_file(db_path, image_path)
+        return bool(res["is_nsfw"]), float(res["score"])
+    except Exception:
+        return None, None
 
 ASPECT_RATIOS: dict[str, tuple[int, int]] = {
     "1:1": (1024, 1024),
@@ -314,7 +323,9 @@ def start_studio_generation(
                     try:
                         png_bytes = client.queue_and_fetch_image(wf)
                         fname = f"gen_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
-                        (img_dir / fname).write_bytes(png_bytes)
+                        out_path = img_dir / fname
+                        out_path.write_bytes(png_bytes)
+                        is_nsfw, nsfw_score = _detect_nsfw_safe(settings.db_path, out_path)
                         row = create_studio_image(
                             settings.db_path,
                             {
@@ -331,6 +342,8 @@ def start_studio_generation(
                                 "cfg": use_cfg,
                                 "seed": use_seed,
                                 "source_image_id": None,
+                                "is_nsfw": is_nsfw,
+                                "nsfw_score": nsfw_score,
                             },
                         )
                         with _STUDIO_LOCK:
@@ -375,7 +388,9 @@ def start_studio_generation(
                     try:
                         png_bytes = client.queue_and_fetch_image(wf)
                         fname = f"edit_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
-                        (img_dir / fname).write_bytes(png_bytes)
+                        out_path = img_dir / fname
+                        out_path.write_bytes(png_bytes)
+                        is_nsfw, nsfw_score = _detect_nsfw_safe(settings.db_path, out_path)
                         row = create_studio_image(
                             settings.db_path,
                             {
@@ -392,6 +407,8 @@ def start_studio_generation(
                                 "cfg": cfg,
                                 "seed": use_seed,
                                 "source_image_id": req.source_image_id,
+                                "is_nsfw": is_nsfw,
+                                "nsfw_score": nsfw_score,
                             },
                         )
                         with _STUDIO_LOCK:
@@ -537,7 +554,9 @@ def start_studio_hires(
             )
             png_bytes = client.queue_and_fetch_image(wf)
             fname = f"hires_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
-            (img_dir / fname).write_bytes(png_bytes)
+            out_path = img_dir / fname
+            out_path.write_bytes(png_bytes)
+            is_nsfw, nsfw_score = _detect_nsfw_safe(settings.db_path, out_path)
             row = create_studio_image(
                 settings.db_path,
                 {
@@ -554,6 +573,8 @@ def start_studio_hires(
                     "cfg": use_cfg,
                     "seed": use_seed,
                     "source_image_id": image_id,
+                    "is_nsfw": is_nsfw,
+                    "nsfw_score": nsfw_score,
                 },
             )
             with _STUDIO_LOCK:

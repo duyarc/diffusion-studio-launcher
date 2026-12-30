@@ -561,6 +561,8 @@ def init_db(db_path: Path) -> None:
                 cfg REAL NOT NULL,
                 seed INTEGER NOT NULL,
                 source_image_id INTEGER,
+                is_nsfw INTEGER,
+                nsfw_score REAL,
                 created_at TEXT NOT NULL
             );
 
@@ -600,6 +602,14 @@ def init_db(db_path: Path) -> None:
             pass
         try:
             conn.execute("ALTER TABLE datasets ADD COLUMN subject_class TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass
+        try:
+            conn.execute("ALTER TABLE studio_images ADD COLUMN is_nsfw INTEGER")
+        except sqlite3.OperationalError:
+            pass
+        try:
+            conn.execute("ALTER TABLE studio_images ADD COLUMN nsfw_score REAL")
         except sqlite3.OperationalError:
             pass
         conn.execute(
@@ -1403,6 +1413,9 @@ def delete_train_job(db_path: Path, job_id: str) -> bool:
 
 
 def _row_to_studio_image(row: sqlite3.Row) -> dict[str, Any]:
+    keys = set(row.keys())
+    raw_nsfw = row["is_nsfw"] if "is_nsfw" in keys else None
+    raw_score = row["nsfw_score"] if "nsfw_score" in keys else None
     return {
         "id": int(row["id"]),
         "filename": row["filename"],
@@ -1418,6 +1431,8 @@ def _row_to_studio_image(row: sqlite3.Row) -> dict[str, Any]:
         "cfg": float(row["cfg"]),
         "seed": int(row["seed"]),
         "source_image_id": int(row["source_image_id"]) if row["source_image_id"] is not None else None,
+        "is_nsfw": bool(raw_nsfw) if raw_nsfw is not None else None,
+        "nsfw_score": float(raw_score) if raw_score is not None else None,
         "created_at": row["created_at"],
     }
 
@@ -1459,13 +1474,18 @@ def get_studio_image(db_path: Path, image_id: int) -> dict[str, Any] | None:
 
 def create_studio_image(db_path: Path, data: dict[str, Any]) -> dict[str, Any]:
     now = utc_now_iso()
+    raw_nsfw = data.get("is_nsfw")
+    nsfw_int = (1 if raw_nsfw else 0) if raw_nsfw is not None else None
+    raw_score = data.get("nsfw_score")
+    nsfw_score = float(raw_score) if raw_score is not None else None
     with _connect(db_path) as conn:
         cur = conn.execute(
             """
             INSERT INTO studio_images
             (filename, mode, preset_id, preset_name, prompt, negative_prompt,
-             loras_json, width, height, steps, cfg, seed, source_image_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             loras_json, width, height, steps, cfg, seed, source_image_id,
+             is_nsfw, nsfw_score, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 data["filename"],
@@ -1481,12 +1501,28 @@ def create_studio_image(db_path: Path, data: dict[str, Any]) -> dict[str, Any]:
                 float(data.get("cfg", 2.5)),
                 int(data.get("seed", 0)),
                 data.get("source_image_id"),
+                nsfw_int,
+                nsfw_score,
                 now,
             ),
         )
         conn.commit()
         new_id = int(cur.lastrowid)
     return get_studio_image(db_path, new_id)  # type: ignore[return-value]
+
+
+def update_studio_image_nsfw(
+    db_path: Path,
+    image_id: int,
+    is_nsfw: bool,
+    nsfw_score: float,
+) -> None:
+    with _connect(db_path) as conn:
+        conn.execute(
+            "UPDATE studio_images SET is_nsfw = ?, nsfw_score = ? WHERE id = ?",
+            (1 if is_nsfw else 0, float(nsfw_score), int(image_id)),
+        )
+        conn.commit()
 
 
 def delete_studio_image(db_path: Path, image_id: int) -> bool:

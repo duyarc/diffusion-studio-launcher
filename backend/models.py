@@ -423,4 +423,6 @@ class StudioImageOut(BaseModel):
     cfg: float
     seed: int
     source_image_id: int | None = None
+    is_nsfw: bool | None = None
+    nsfw_score: float | None = None
     created_at: str

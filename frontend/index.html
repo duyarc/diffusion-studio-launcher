@@ -1850,6 +1850,49 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .st-card.nsfw-blur img {
+      filter: blur(24px) brightness(0.72);
+      transform: scale(1.12);
+      transition: filter 0.2s ease, transform 0.2s ease;
+    }
+    .st-card.nsfw-blur .st-card-acts,
+    .st-card.nsfw-blur .st-like-pill {
+      display: none;
+    }
+    .st-nsfw-veil,
+    .lb-nsfw-veil {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(8, 11, 18, 0.22);
+      z-index: 3;
+      cursor: pointer;
+    }
+    .st-nsfw-chip {
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(12, 16, 23, 0.78);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #f3f4f6;
+      font-size: 11.5px;
+      font-weight: 600;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      white-space: nowrap;
+    }
+    .lb-stage.nsfw-blur img {
+      filter: blur(28px) brightness(0.68);
+      transform: scale(1.06);
+      cursor: pointer;
+    }
+    .lb-nsfw-veil {
+      display: none;
+    }
+    .lb-stage.nsfw-blur .lb-nsfw-veil {
+      display: flex;
+    }
     .lb-inspector {
       display: none;
       grid-template-columns: minmax(0, 1fr) 310px;
@@ -2758,9 +2801,12 @@
   <div id="lightbox" class="overlay" onclick="closeLightbox()">
     <img id="lightbox-img" alt="Preview" style="max-width:92vw;max-height:90vh;border-radius:10px;border:1px solid var(--border);" onclick="event.stopPropagation()" />
     <div id="lightbox-inspector" class="lb-inspector" onclick="event.stopPropagation()">
-      <div class="lb-stage">
+      <div id="lb-stage" class="lb-stage">
         <button id="lb-prev" class="lb-nav prev" type="button" aria-label="Ảnh trước" onclick="stepStudioLightbox(-1)">‹</button>
         <img id="lb-ins-img" alt="Preview" />
+        <div id="lb-nsfw-veil" class="lb-nsfw-veil" onclick="toggleStudioNsfwBlur(state.lightboxStudioId)">
+          <span class="st-nsfw-chip">NSFW · Bấm để xem</span>
+        </div>
         <button id="lb-next" class="lb-nav next" type="button" aria-label="Ảnh sau" onclick="stepStudioLightbox(1)">›</button>
       </div>
       <div class="lb-side">
@@ -2840,6 +2886,8 @@
       studioImages: [],
       studioLikeness: {},
       studioLikenessKey: "",
+      studioNsfwKey: "",
+      unblurredStudioIds: new Set(),
       lightboxStudioId: null,
       tabNotice: null,
       studioJob: null,
@@ -4044,9 +4092,41 @@
       openStudioLightbox(list[next].id);
     }
 
+    function isStudioImageBlurred(im) {
+      return Boolean(im?.is_nsfw) && !state.unblurredStudioIds.has(Number(im.id));
+    }
+
+    function handleStudioCardClick(imageId) {
+      const im = (state.studioImages || []).find((x) => Number(x.id) === Number(imageId));
+      if (!im) return;
+      if (isStudioImageBlurred(im)) {
+        state.unblurredStudioIds.add(Number(im.id));
+        renderStudioGallery();
+        return;
+      }
+      openStudioLightbox(imageId);
+    }
+
+    function toggleStudioNsfwBlur(imageId) {
+      const id = Number(imageId);
+      if (!id) return;
+      if (state.unblurredStudioIds.has(id)) {
+        state.unblurredStudioIds.delete(id);
+      } else {
+        state.unblurredStudioIds.add(id);
+      }
+      renderStudioGallery();
+      if (Number(state.lightboxStudioId) === id) {
+        const idx = (state.studioImages || []).findIndex((x) => Number(x.id) === id);
+        if (idx >= 0) renderStudioLightbox(state.studioImages[idx], idx);
+      }
+    }
+
     function renderStudioLightbox(im, idx) {
       const total = (state.studioImages || []).length;
       $("lb-ins-img").src = im.url;
+      const stageEl = $("lb-stage");
+      if (stageEl) stageEl.classList.toggle("nsfw-blur", isStudioImageBlurred(im));
       $("lb-ins-pos").textContent = `${idx + 1} / ${total}`;
       $("lb-prev").disabled = idx <= 0;
       $("lb-next").disabled = idx >= total - 1;
@@ -4103,6 +4183,7 @@
             <button type="button" class="btn-primary btn-sm" title="Hires Fix 1.5× (${hw}×${hh}) dùng đúng LoRA gốc, lưu thành ảnh mới" onclick="startStudioHires(${im.id})">Phóng to 1.5×</button>
           </div>`
         : `<button type="button" class="btn-primary btn-block" onclick="reuseStudioImageSettings(${im.id})">Dùng lại thiết lập</button>`;
+      const showReblur = Boolean(im.is_nsfw) && !isStudioImageBlurred(im);
       $("lb-ins-foot").innerHTML = `
         ${primaryHtml}
         <div class="lb-acts-row">
@@ -4110,6 +4191,7 @@
           <a class="btn-sm" href="${esc(im.url)}" download="${esc(im.filename)}">Tải về</a>
           <button type="button" class="btn-danger-ghost btn-sm" onclick="deleteFromStudioLightbox(${im.id})">Xóa</button>
         </div>
+        ${showReblur ? `<button type="button" class="btn-ghost btn-sm btn-block" onclick="toggleStudioNsfwBlur(${im.id})">Làm mờ lại</button>` : ""}
       `;
     }
 
@@ -6966,8 +7048,40 @@
         state.studioImages = await api(`/api/studio/images?q=${q}&lora=${lora}`);
         renderStudioGallery();
         loadStudioLikeness();
+        if (state.studioImages.some((im) => im.is_nsfw == null)) {
+          loadStudioNsfw();
+        }
       } catch (e) {
         console.warn("loadStudioImages:", e);
+      }
+    }
+
+    async function loadStudioNsfw() {
+      const ids = (state.studioImages || []).filter((im) => im.is_nsfw == null).map((im) => im.id).join(",");
+      if (!ids || state.studioNsfwKey === ids) return;
+      state.studioNsfwKey = ids;
+      try {
+        const res = await api(`/api/studio/nsfw?limit=120`);
+        const scores = res?.scores || {};
+        let changed = false;
+        for (const im of state.studioImages || []) {
+          const entry = scores[String(im.id)];
+          if (entry && (im.is_nsfw !== entry.is_nsfw || im.nsfw_score !== entry.score)) {
+            im.is_nsfw = Boolean(entry.is_nsfw);
+            im.nsfw_score = Number(entry.score || 0);
+            changed = true;
+          }
+        }
+        if (changed) {
+          renderStudioGallery();
+          if (state.lightboxStudioId != null) {
+            const idx = (state.studioImages || []).findIndex((x) => Number(x.id) === Number(state.lightboxStudioId));
+            if (idx >= 0) renderStudioLightbox(state.studioImages[idx], idx);
+          }
+        }
+      } catch (e) {
+        console.warn("loadStudioNsfw:", e);
+        state.studioNsfwKey = "";
       }
     }
 
@@ -7031,9 +7145,11 @@
           const loraPart = loraTag ? `<span class="st-pill-lora">${esc(loraTag)}</span>` : "";
           pillHtml = `<span class="st-like-pill ${cls}${hasLike ? "" : " no-ring"}" title="${esc(tipParts.join("\n"))}" onclick="event.stopPropagation();openStudioLightbox(${im.id})">${ringPart}${sepPart}${loraPart}</span>`;
         }
+        const blurred = isStudioImageBlurred(im);
         return `
-        <div class="st-card" onclick="openStudioLightbox(${im.id})">
+        <div class="st-card${blurred ? " nsfw-blur" : ""}" onclick="handleStudioCardClick(${im.id})">
           <img src="${esc(im.url)}" alt="${esc(im.prompt)}" loading="lazy" />
+          ${blurred ? `<div class="st-nsfw-veil"><span class="st-nsfw-chip">NSFW · Bấm để xem</span></div>` : ""}
           ${im.mode === "edit" ? `<span class="st-card-mode">Sửa</span>` : ""}
           <div class="st-card-acts">
             <button class="ds-act-btn" title="Sửa ảnh này" onclick="event.stopPropagation();editFromGallery(${im.id})">✎</button>
