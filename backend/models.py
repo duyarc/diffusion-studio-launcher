@@ -261,6 +261,7 @@ class DatasetPatchRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     trigger_word: str | None = Field(default=None, min_length=1, max_length=48)
     subject_class: str | None = Field(default=None, max_length=64)
+    appearance_profile: str | None = Field(default=None, max_length=400)
 
 
 class DatasetImageOut(BaseModel):
@@ -299,6 +300,7 @@ class DatasetOut(BaseModel):
     name: str
     trigger_word: str
     subject_class: str = ""
+    appearance_profile: str = ""
     pack_id: str = "balanced_18"
     source_count: int = 0
     generated_count: int = 0
@@ -392,6 +394,7 @@ class StudioGenerateRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     negative_prompt: str = ""
     loras: list[StudioLoraSpec] = Field(default_factory=list)
+    two_character_mode: bool = False
     aspect_ratio: Literal["1:1", "3:4", "4:3", "9:16", "16:9"] = "3:4"
     count: int = Field(default=1, ge=1, le=4)
     steps: int | None = Field(default=None, ge=1, le=80)
@@ -406,6 +409,23 @@ class StudioGenerateRequest(BaseModel):
 class StudioHiresRequest(BaseModel):
     scale: float = Field(default=1.5, ge=1.2, le=2.0)
     denoise: float = Field(default=0.30, ge=0.10, le=0.60)
+    pod_id: str | None = None
+
+
+class FaceRedrawTarget(BaseModel):
+    face_index: int = Field(ge=0)
+    bbox: list[float] = Field(min_length=4, max_length=4)
+    lora_id: int | None = None
+    strength: float = Field(default=1.15, ge=0.0, le=2.0)
+
+
+class StudioFaceRedrawRequest(BaseModel):
+    targets: list[FaceRedrawTarget] = Field(min_length=1, max_length=6)
+    denoise: float = Field(default=0.55, ge=0.2, le=0.85)
+    crop_size: int = Field(default=768, ge=512, le=1024)
+    steps: int | None = Field(default=None, ge=1, le=80)
+    cfg: float | None = Field(default=None, ge=0.5, le=15.0)
+    seed: int | None = None
     pod_id: str | None = None
 
 

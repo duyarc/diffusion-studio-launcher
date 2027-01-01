@@ -214,7 +214,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "role": "studio",
         "preset_id": "moss-image-sft-int8",
         "lora_ids": [],
-        "gpu_id": "NVIDIA RTX A5000",
+        "gpu_id": "NVIDIA RTX PRO 4500 Blackwell",
         "cloud": "SECURE",
         "disk_gb": 45,
         "auto_stop_minutes": 120,
@@ -490,6 +490,7 @@ def init_db(db_path: Path) -> None:
                 name TEXT NOT NULL,
                 trigger_word TEXT NOT NULL,
                 subject_class TEXT NOT NULL DEFAULT '',
+                appearance_profile TEXT NOT NULL DEFAULT '',
                 pack_id TEXT NOT NULL DEFAULT 'balanced_18',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -605,6 +606,10 @@ def init_db(db_path: Path) -> None:
         except sqlite3.OperationalError:
             pass
         try:
+            conn.execute("ALTER TABLE datasets ADD COLUMN appearance_profile TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass
+        try:
             conn.execute("ALTER TABLE studio_images ADD COLUMN is_nsfw INTEGER")
         except sqlite3.OperationalError:
             pass
@@ -634,6 +639,14 @@ def init_db(db_path: Path) -> None:
             SET auto_stop_minutes = 120
             WHERE id = 'tpl-studio-moss' AND is_builtin = 1
               AND auto_stop_minutes = 30
+            """
+        )
+        conn.execute(
+            """
+            UPDATE pod_templates
+            SET gpu_id = 'NVIDIA RTX PRO 4500 Blackwell'
+            WHERE id = 'tpl-studio-moss' AND is_builtin = 1
+              AND gpu_id = 'NVIDIA RTX A5000'
             """
         )
         now = utc_now_iso()
@@ -1191,6 +1204,7 @@ def _enrich_dataset_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str,
     anc_n = sum(1 for r in imgs if r["is_anchor"])
     flg_n = sum(1 for r in imgs if json.loads(r["flags_json"] or "[]"))
     subj = (row["subject_class"] or "") if "subject_class" in row.keys() else ""
+    app_prof = (row["appearance_profile"] or "") if "appearance_profile" in row.keys() else ""
     uncap_n = sum(
         1
         for r in imgs
@@ -1202,6 +1216,7 @@ def _enrich_dataset_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str,
         "name": row["name"],
         "trigger_word": row["trigger_word"],
         "subject_class": subj,
+        "appearance_profile": app_prof,
         "pack_id": row["pack_id"],
         "source_count": src_n,
         "generated_count": gen_n,

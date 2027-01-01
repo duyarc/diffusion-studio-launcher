@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 
 from backend.config import Settings
-from backend.db import get_dataset, is_default_short_caption, list_dataset_images, update_dataset_image
+from backend.db import get_dataset, is_default_short_caption, list_dataset_images, update_dataset, update_dataset_image
 from backend.services.dataset_service import dataset_images_dir, write_caption_txt
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -229,6 +229,100 @@ def caption_single_image(
                     continue
 
     raise RuntimeError(" ; ".join(errors) or "Không thể tạo caption từ Gemini hoặc HF Router.")
+
+
+APPEARANCE_PROFILE_SYSTEM_PROMPT = (
+    "Summarize ONLY persistent physical appearance of this person across the reference photos "
+    "(gender, age range, ethnicity, hair length/color/style, face shape, skin tone, body build) "
+    "in ONE concise English phrase of 14-24 words. "
+    "Strictly EXCLUDE clothing, accessories, glasses if inconsistent, background, expression, and lighting. "
+    "Output only the phrase."
+)
+
+
+def _pick_profile_reference_images(all_imgs: list[dict[str, Any]], img_dir: Path) -> list[Path]:
+    selected = [im for im in all_imgs if im.get("is_selected")] or list(all_imgs)
+    picked: list[Path] = []
+    seen: set[int] = set()
+    for st in ("closeup", "medium", "full"):
+        for im in selected:
+            if int(im["id"]) in seen:
+                continue
+            if str(im.get("shot_type") or "").lower() == st:
+                p = img_dir / im["filename"]
+                if p.exists():
+                    picked.append(p)
+                    seen.add(int(im["id"]))
+                    break
+    if len(picked) < 3:
+        for im in selected:
+            if int(im["id"]) in seen:
+                continue
+            p = img_dir / im["filename"]
+            if p.exists():
+                picked.append(p)
+                seen.add(int(im["id"]))
+            if len(picked) >= 3:
+                break
+    return picked[:3]
+
+
+def extract_dataset_appearance_profile(
+    settings: Settings,
+    dataset_id: str,
+    *,
+    force: bool = False,
+    transport: httpx.BaseTransport | None = None,
+    timeout_s: float = 45.0,
+) -> str:
+    """Extract and cache a concise SFW physical appearance description for a dataset."""
+    ds = get_dataset(settings.db_path, dataset_id)
+    if not ds:
+        raise KeyError(f"Dataset not found: {dataset_id}")
+    cached = str(ds.get("appearance_profile") or "").strip()
+    if cached and not force:
+        return cached
+    gem_key = settings.gemini_api_key.strip()
+    img_dir = dataset_images_dir(settings.db_path, dataset_id)
+    refs = _pick_profile_reference_images(list_dataset_images(settings.db_path, dataset_id), img_dir)
+    if not gem_key or not refs:
+        return cached or str(ds.get("subject_class") or "").strip()
+
+    parts_in: list[dict[str, Any]] = []
+    for p in refs:
+        mime, b64 = encode_image_b64(p)
+        parts_in.append({"inline_data": {"mime_type": mime, "data": b64}})
+    parts_in.append({"text": "Describe the persistent physical appearance of the person in these photos."})
+
+    gem_headers = {
+        "x-goog-api-key": gem_key,
+        "Content-Type": "application/json",
+    }
+    gem_payload = {
+        "system_instruction": {"parts": [{"text": APPEARANCE_PROFILE_SYSTEM_PROMPT}]},
+        "contents": [{"role": "user", "parts": parts_in}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 120},
+    }
+    gemini_models = _build_gemini_model_list(settings.gemini_model)
+    with httpx.Client(timeout=timeout_s, transport=transport) as client:
+        for model_id in gemini_models:
+            url = f"{GEMINI_API_BASE}/{model_id}:generateContent"
+            try:
+                resp = client.post(url, headers=gem_headers, json=gem_payload)
+                if resp.status_code != 200:
+                    continue
+                body = resp.json()
+                cands = body.get("candidates") or []
+                parts_out = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+                raw = " ".join(str(x.get("text") or "") for x in parts_out if isinstance(x, dict))
+                cleaned = re.sub(r"\s+", " ", raw).strip().strip('"\'`.,;:')
+                if cleaned:
+                    cleaned = cleaned[:380]
+                    update_dataset(settings.db_path, dataset_id, appearance_profile=cleaned)
+                    return cleaned
+            except Exception:
+                continue
+    return cached or str(ds.get("subject_class") or "").strip()
 
 
 def get_caption_job_status(dataset_id: str) -> dict[str, Any] | None:

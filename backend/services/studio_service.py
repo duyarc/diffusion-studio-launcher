@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import base64
+import io
 import random
+import re
 import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from backend.config import Settings
 from backend.db import (
@@ -20,16 +23,26 @@ from backend.db import (
     get_pod_session,
     get_preset,
     get_studio_image,
+    list_datasets,
+    list_loras,
     list_pod_sessions,
     list_studio_images,
+    list_train_jobs,
 )
-from backend.models import HotLoadLoraRequest, StudioGenerateRequest, StudioHiresRequest
+from backend.models import (
+    HotLoadLoraRequest,
+    StudioFaceRedrawRequest,
+    StudioGenerateRequest,
+    StudioHiresRequest,
+)
+from backend.services.caption_service import extract_dataset_appearance_profile
 from backend.services.comfy_client import (
     ComfyClient,
     build_flux2_edit_workflow,
     build_moss_hires_workflow,
     build_moss_t2i_workflow,
 )
+from backend.services.face_likeness import detect_faces_in_image, match_faces_to_datasets
 from backend.services.nsfw_detector import detect_nsfw_file
 from backend.services.pod_orchestrator import hot_load_lora
 
@@ -284,17 +297,29 @@ def start_studio_generation(
                 use_slg = bool(models.get("supports_slg"))
                 use_steps = int(req.steps) if req.steps is not None else (30 if use_slg else 25)
                 use_cfg = float(req.cfg) if req.cfg is not None else (4.0 if use_slg else 2.5)
+                use_two_char = bool(req.two_character_mode and len(req.loras) >= 2)
                 active_loras: list[dict[str, Any]] = []
                 if req.loras:
                     with _STUDIO_LOCK:
                         job_state["current_label"] = "Đang đồng bộ LoRA lên Pod..."
+                    sync_specs = req.loras[:2] if use_two_char else req.loras
                     active_loras = _ensure_loras_on_pod(
                         settings,
                         pod_id,
-                        req.loras,
+                        sync_specs,
                         models.get("available_loras") or [],
                         agent_transport=agent_transport,
                     )
+                char_profiles: list[dict[str, str]] = []
+                pass1_prompt = req.prompt.strip()
+                if use_two_char:
+                    train_jobs = list_train_jobs(settings.db_path, limit=100)
+                    ds_by_id = {d["id"]: d for d in list_datasets(settings.db_path)}
+                    for item in active_loras[:2]:
+                        char_profiles.append(
+                            _resolve_lora_character_profile(settings, item, train_jobs, ds_by_id)
+                        )
+                    pass1_prompt = _rewrite_pass1_two_char_prompt(req.prompt.strip(), char_profiles)
                 for idx in range(int(req.count)):
                     if cancel_ev.is_set():
                         with _STUDIO_LOCK:
@@ -302,15 +327,19 @@ def start_studio_generation(
                             job_state["current_label"] = "Đã dừng"
                         return
                     with _STUDIO_LOCK:
-                        job_state["current_label"] = f"Đang tạo ảnh ({idx + 1}/{req.count})..."
+                        job_state["current_label"] = (
+                            f"Pass 1 · Tạo bố cục ({idx + 1}/{req.count})..."
+                            if use_two_char
+                            else f"Đang tạo ảnh ({idx + 1}/{req.count})..."
+                        )
                     use_seed = (int(req.seed) + idx) if req.seed is not None else random.randint(1, 2**31 - 1)
                     wf = build_moss_t2i_workflow(
                         unet_name=models["unet_name"],
                         clip_name=models["clip_name"],
                         vae_name=models["vae_name"],
-                        prompt=req.prompt.strip(),
+                        prompt=pass1_prompt,
                         negative_prompt=req.negative_prompt.strip(),
-                        loras=active_loras,
+                        loras=[] if use_two_char else active_loras,
                         width=width,
                         height=height,
                         steps=use_steps,
@@ -325,6 +354,44 @@ def start_studio_generation(
                         fname = f"gen_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
                         out_path = img_dir / fname
                         out_path.write_bytes(png_bytes)
+                        if use_two_char:
+                            if cancel_ev.is_set():
+                                out_path.unlink(missing_ok=True)
+                                with _STUDIO_LOCK:
+                                    job_state["status"] = "cancelled"
+                                    job_state["current_label"] = "Đã dừng"
+                                return
+                            det = detect_faces_in_image(settings.db_path, out_path, max_faces=6)
+                            faces = det.get("faces") or []
+                            if faces:
+                                ds_ids = [p.get("dataset_id") or None for p in char_profiles[:2]]
+                                assigned = match_faces_to_datasets(settings.db_path, out_path, faces, ds_ids)
+                                redraw_targets: list[tuple[list[float], dict[str, Any], dict[str, str]]] = []
+                                for slot_i, f_idx in enumerate(assigned):
+                                    if f_idx is None or f_idx >= len(faces):
+                                        continue
+                                    redraw_targets.append((faces[f_idx]["bbox"], active_loras[slot_i], char_profiles[slot_i]))
+                                if redraw_targets:
+                                    with Image.open(out_path) as base_pil:
+                                        base_img = ImageOps.exif_transpose(base_pil).convert("RGB")
+                                    def _set_p2_label(lbl: str) -> None:
+                                        with _STUDIO_LOCK:
+                                            job_state["current_label"] = lbl
+                                    png_bytes = _run_face_redraw_passes(
+                                        client,
+                                        base_img,
+                                        redraw_targets,
+                                        models=models,
+                                        steps=use_steps,
+                                        cfg=use_cfg,
+                                        denoise=0.55,
+                                        crop_size=768,
+                                        seed=use_seed,
+                                        use_lora_bypass=use_lora_bypass,
+                                        use_slg=use_slg,
+                                        status_cb=_set_p2_label,
+                                    )
+                                    out_path.write_bytes(png_bytes)
                         is_nsfw, nsfw_score = _detect_nsfw_safe(settings.db_path, out_path)
                         row = create_studio_image(
                             settings.db_path,
@@ -592,6 +659,407 @@ def start_studio_hires(
         _run()
     else:
         t = threading.Thread(target=_run, daemon=True, name="studio-hires")
+        t.start()
+
+    return get_studio_job_status() or {}
+
+
+def _resolve_lora_character_profile(
+    settings: Settings,
+    lora_item: dict[str, Any],
+    train_jobs: list[dict[str, Any]],
+    datasets_by_id: dict[str, dict[str, Any]],
+    *,
+    extract_missing: bool = True,
+) -> dict[str, str]:
+    lora_id = lora_item.get("id")
+    lora_fname = str(lora_item.get("filename") or "").strip().lower()
+    lora_name = str(lora_item.get("name") or "").strip().lower()
+    saved_row = get_lora(settings.db_path, int(lora_id)) if lora_id is not None else None
+    tws = [str(w).strip() for w in ((saved_row or {}).get("trigger_words") or []) if str(w).strip()]
+    tw_lowers = {w.lower() for w in tws}
+
+    matched_ds: dict[str, Any] | None = None
+    for j in train_jobs:
+        if str(j.get("mode") or "character") == "style":
+            continue
+        ds_id = str(j.get("dataset_id") or "")
+        if not ds_id or ds_id not in datasets_by_id:
+            continue
+        j_lora_name = str(j.get("lora_name") or "").strip().lower()
+        if lora_id is not None and j.get("saved_lora_id") == lora_id:
+            matched_ds = datasets_by_id[ds_id]
+            break
+        if j_lora_name and (lora_fname.startswith(j_lora_name) or lora_name.startswith(j_lora_name)):
+            matched_ds = datasets_by_id[ds_id]
+            break
+    if not matched_ds and tw_lowers:
+        for d in datasets_by_id.values():
+            if str(d.get("trigger_word") or "").strip().lower() in tw_lowers:
+                matched_ds = d
+                break
+
+    if not matched_ds:
+        return {
+            "dataset_id": "",
+            "trigger_word": tws[0] if tws else "",
+            "subject_class": "",
+            "appearance_profile": "",
+        }
+
+    ds_id = str(matched_ds["id"])
+    prof = str(matched_ds.get("appearance_profile") or "").strip()
+    if not prof and extract_missing:
+        try:
+            prof = extract_dataset_appearance_profile(settings, ds_id, force=False)
+            matched_ds["appearance_profile"] = prof
+        except Exception:
+            prof = ""
+    return {
+        "dataset_id": ds_id,
+        "trigger_word": str(matched_ds.get("trigger_word") or (tws[0] if tws else "")).strip(),
+        "subject_class": str(matched_ds.get("subject_class") or "").strip(),
+        "appearance_profile": prof,
+    }
+
+
+def _rewrite_pass1_two_char_prompt(prompt: str, profiles: list[dict[str, str]]) -> str:
+    """Deterministically replace character trigger words with SFW physical descriptions for Pass 1."""
+    out = str(prompt or "").strip()
+    if not out or not profiles:
+        return out
+    replaced_any = False
+    fallback_descs: list[str] = []
+    for p in profiles:
+        tw = str(p.get("trigger_word") or "").strip()
+        desc = str(p.get("appearance_profile") or p.get("subject_class") or "").strip()
+        if not desc:
+            continue
+        fallback_descs.append(desc)
+        if not tw:
+            continue
+        pat_full = re.compile(
+            rf"(?:\ba\s+)?(?:young\s+)?(?:man|woman|boy|girl)?\s*\b{re.escape(tw)}\b",
+            re.IGNORECASE,
+        )
+        if pat_full.search(out):
+            out = pat_full.sub(desc, out, count=1)
+            replaced_any = True
+    if not replaced_any and fallback_descs:
+        out = f"Two people: {' and '.join(fallback_descs)}. {out}"
+    return re.sub(r"\s{2,}", " ", out).strip()
+
+
+def _crop_face_region(
+    img: Image.Image,
+    bbox: list[float],
+    target_size: int = 768,
+    pad_scale: float = 2.35,
+) -> tuple[Image.Image, tuple[int, int, int, int]]:
+    """Crop a square head+hair+neck region around bbox and resize to target_size (multiple of 16)."""
+    w, h = img.size
+    x1, y1, x2, y2 = [float(v) for v in bbox]
+    bw = max(16.0, x2 - x1)
+    bh = max(16.0, y2 - y1)
+    cx = (x1 + x2) * 0.5
+    cy = (y1 + y2) * 0.5 - 0.12 * bh
+    side = max(bw, bh) * float(pad_scale)
+    side = min(side, float(min(w, h)))
+    half = side * 0.5
+    left = cx - half
+    top = cy - half
+    if left < 0:
+        left = 0.0
+    if top < 0:
+        top = 0.0
+    if left + side > w:
+        left = float(w) - side
+    if top + side > h:
+        top = float(h) - side
+    ix1 = max(0, int(round(left)))
+    iy1 = max(0, int(round(top)))
+    ix2 = min(w, max(ix1 + 16, int(round(left + side))))
+    iy2 = min(h, max(iy1 + 16, int(round(top + side))))
+    t_size = max(512, min(1024, (int(target_size) // 16) * 16))
+    cropped = img.crop((ix1, iy1, ix2, iy2)).resize((t_size, t_size), Image.Resampling.LANCZOS)
+    return cropped, (ix1, iy1, ix2, iy2)
+
+
+def _composite_face_crop(
+    base_img: Image.Image,
+    redrawn_crop: Image.Image,
+    crop_box: tuple[int, int, int, int],
+) -> Image.Image:
+    """Blend redrawn_crop smoothly back onto base_img using an elliptical Gaussian-feathered mask."""
+    ix1, iy1, ix2, iy2 = crop_box
+    cw = max(1, ix2 - ix1)
+    ch = max(1, iy2 - iy1)
+    patch = redrawn_crop.convert("RGB").resize((cw, ch), Image.Resampling.LANCZOS)
+    mask = Image.new("L", (cw, ch), 0)
+    draw = ImageDraw.Draw(mask)
+    mx = int(cw * 0.12)
+    my = int(ch * 0.12)
+    draw.ellipse((mx, my, max(mx + 1, cw - mx), max(my + 1, ch - my)), fill=255)
+    blur_r = max(8, int(min(cw, ch) * 0.08))
+    mask = mask.filter(ImageFilter.GaussianBlur(radius=blur_r))
+    out = base_img.copy()
+    out.paste(patch, (ix1, iy1), mask)
+    return out
+
+
+def _run_face_redraw_passes(
+    client: ComfyClient,
+    base_img: Image.Image,
+    targets_with_profiles: list[tuple[list[float], dict[str, Any], dict[str, str]]],
+    *,
+    models: dict[str, Any],
+    steps: int,
+    cfg: float,
+    denoise: float,
+    crop_size: int,
+    seed: int,
+    use_lora_bypass: bool,
+    use_slg: bool,
+    status_cb: Callable[[str], None] | None = None,
+) -> bytes:
+    """Run sequential single-LoRA img2img redraws for each target face and composite smoothly."""
+    working = base_img.convert("RGB")
+    total = len(targets_with_profiles)
+    for i, (bbox, lora_item, profile) in enumerate(targets_with_profiles):
+        if status_cb:
+            name_lbl = lora_item.get("name") or profile.get("trigger_word") or f"#{i + 1}"
+            status_cb(f"Pass 2 · Vẽ mặt {i + 1}/{total} ({name_lbl})...")
+        crop_pil, crop_box = _crop_face_region(working, bbox, target_size=crop_size)
+        buf = io.BytesIO()
+        crop_pil.save(buf, format="PNG")
+        up_name = client.upload_image(
+            f"studio_face_{uuid.uuid4().hex[:6]}_{i}.png",
+            buf.getvalue(),
+            content_type="image/png",
+        )
+        p_parts = [
+            str(profile.get("trigger_word") or "").strip(),
+            str(profile.get("subject_class") or "").strip(),
+            str(profile.get("appearance_profile") or "").strip(),
+            "natural skin texture, matching scene lighting, sharp focus on eyes, photorealistic",
+        ]
+        face_prompt = ", ".join(p for p in p_parts if p)
+        wf = build_moss_hires_workflow(
+            unet_name=models["unet_name"],
+            clip_name=models["clip_name"],
+            vae_name=models["vae_name"],
+            source_filename=up_name,
+            prompt=face_prompt,
+            negative_prompt="worst quality, blurry, watermark, distorted face",
+            loras=[lora_item],
+            width=crop_pil.size[0],
+            height=crop_pil.size[1],
+            steps=steps,
+            cfg=cfg,
+            denoise=float(denoise),
+            seed=int(seed) + i + 1,
+            use_lora_bypass=use_lora_bypass,
+            use_slg=use_slg,
+            sampler_name=("res_multistep" if use_slg else "er_sde"),
+        )
+        out_bytes = client.queue_and_fetch_image(wf)
+        with Image.open(io.BytesIO(out_bytes)) as redrawn_pil:
+            working = _composite_face_crop(working, redrawn_pil, crop_box)
+    final_buf = io.BytesIO()
+    working.save(final_buf, format="PNG")
+    return final_buf.getvalue()
+
+
+def detect_studio_image_faces(settings: Settings, image_id: int) -> dict[str, Any]:
+    row = get_studio_image(settings.db_path, image_id)
+    if not row:
+        raise KeyError("Không tìm thấy ảnh trong Gallery.")
+    img_path = resolve_safe_studio_file(settings.db_path, row["filename"])
+    if not img_path.exists():
+        raise FileNotFoundError("File ảnh không còn trên ổ đĩa.")
+    det = detect_faces_in_image(settings.db_path, img_path, max_faces=6)
+    faces = det.get("faces") or []
+    img_loras = [l for l in (row.get("loras") or []) if isinstance(l, dict) and l.get("id") is not None]
+    suggested: list[int | None] = [None] * len(faces)
+    if faces and img_loras:
+        train_jobs = list_train_jobs(settings.db_path, limit=100)
+        ds_by_id = {d["id"]: d for d in list_datasets(settings.db_path)}
+        ds_ids: list[str | None] = []
+        for l in img_loras:
+            prof = _resolve_lora_character_profile(
+                settings, l, train_jobs, ds_by_id, extract_missing=False
+            )
+            ds_ids.append(prof.get("dataset_id") or None)
+        assigned = match_faces_to_datasets(settings.db_path, img_path, faces, ds_ids)
+        for slot_i, f_idx in enumerate(assigned):
+            if f_idx is not None and 0 <= f_idx < len(suggested):
+                suggested[f_idx] = int(img_loras[slot_i]["id"])
+    return {
+        "image_id": image_id,
+        "width": det["width"],
+        "height": det["height"],
+        "faces": faces,
+        "suggested_lora_ids": suggested,
+    }
+
+
+def start_studio_face_redraw(
+    settings: Settings,
+    image_id: int,
+    req: StudioFaceRedrawRequest,
+    *,
+    comfy_transport: httpx.BaseTransport | None = None,
+    agent_transport: httpx.BaseTransport | None = None,
+    sync_for_test: bool = False,
+) -> dict[str, Any]:
+    global _STUDIO_JOB
+    with _STUDIO_LOCK:
+        if _STUDIO_JOB and _STUDIO_JOB.get("status") in ("running", "cancelling"):
+            raise RuntimeError("Đang tạo ảnh khác, vui lòng chờ xong hoặc dừng trước.")
+
+    src_row = get_studio_image(settings.db_path, image_id)
+    if not src_row:
+        raise KeyError("Không tìm thấy ảnh gốc trong Gallery.")
+    src_path = resolve_safe_studio_file(settings.db_path, src_row["filename"])
+    if not src_path.exists():
+        raise FileNotFoundError("File ảnh gốc không còn trên ổ đĩa.")
+
+    active_targets = [t for t in req.targets if t.lora_id is not None and float(t.strength) > 0]
+    if not active_targets:
+        raise ValueError("Cần chọn ít nhất 1 khuôn mặt gắn LoRA để vẽ lại.")
+
+    pod_id, comfy_url = _resolve_studio_pod(settings, req.pod_id)
+    src_bytes = src_path.read_bytes()
+
+    lora_specs: list[dict[str, Any]] = []
+    seen_lora_ids: set[int] = set()
+    for t in active_targets:
+        saved = get_lora(settings.db_path, int(t.lora_id))  # type: ignore[arg-type]
+        if not saved:
+            raise KeyError(f"Không tìm thấy LoRA #{t.lora_id}.")
+        if int(saved["id"]) not in seen_lora_ids:
+            seen_lora_ids.add(int(saved["id"]))
+            lora_specs.append(
+                {
+                    "id": int(saved["id"]),
+                    "name": saved["name"],
+                    "filename": saved["filename"],
+                    "strength": float(t.strength),
+                }
+            )
+
+    cancel_ev = threading.Event()
+    job_state: dict[str, Any] = {
+        "job_id": uuid.uuid4().hex[:10],
+        "mode": "face_redraw",
+        "pod_id": pod_id,
+        "status": "running",
+        "completed": 0,
+        "total": len(active_targets),
+        "current_label": "Đang chuẩn bị vẽ lại khuôn mặt...",
+        "errors": [],
+        "created_images": [],
+        "cancel_event": cancel_ev,
+    }
+    with _STUDIO_LOCK:
+        _STUDIO_JOB = job_state
+
+    def _run() -> None:
+        img_dir = studio_images_dir(settings.db_path)
+        try:
+            client = ComfyClient(comfy_url, transport=comfy_transport)
+            models = client.detect_moss_models()
+            use_lora_bypass = bool(
+                any(k in models["unet_name"].lower() for k in ("int8", "convrot", "fp8"))
+                and models.get("supports_lora_bypass")
+            )
+            use_slg = bool(models.get("supports_slg"))
+            with _STUDIO_LOCK:
+                job_state["current_label"] = "Đang đồng bộ LoRA lên Pod..."
+            synced_loras = _ensure_loras_on_pod(
+                settings,
+                pod_id,
+                lora_specs,
+                models.get("available_loras") or [],
+                agent_transport=agent_transport,
+            )
+            synced_by_id = {int(l["id"]): l for l in synced_loras if l.get("id") is not None}
+
+            train_jobs = list_train_jobs(settings.db_path, limit=100)
+            ds_by_id = {d["id"]: d for d in list_datasets(settings.db_path)}
+            targets_with_profiles: list[tuple[list[float], dict[str, Any], dict[str, str]]] = []
+            used_loras: list[dict[str, Any]] = []
+            for t in active_targets:
+                base_l = synced_by_id[int(t.lora_id)]  # type: ignore[arg-type]
+                item = {**base_l, "strength": float(t.strength)}
+                prof = _resolve_lora_character_profile(settings, item, train_jobs, ds_by_id)
+                targets_with_profiles.append((list(t.bbox), item, prof))
+                used_loras.append(item)
+
+            use_steps = int(req.steps or src_row.get("steps") or (30 if use_slg else 25))
+            use_cfg = float(req.cfg or src_row.get("cfg") or (4.0 if use_slg else 2.5))
+            use_seed = int(req.seed if req.seed is not None else (src_row.get("seed") or random.randint(1, 2**31 - 1)))
+
+            with Image.open(io.BytesIO(src_bytes)) as pil_src:
+                base_img = ImageOps.exif_transpose(pil_src).convert("RGB")
+
+            def _set_lbl(lbl: str) -> None:
+                with _STUDIO_LOCK:
+                    job_state["current_label"] = lbl
+
+            out_bytes = _run_face_redraw_passes(
+                client,
+                base_img,
+                targets_with_profiles,
+                models=models,
+                steps=use_steps,
+                cfg=use_cfg,
+                denoise=float(req.denoise),
+                crop_size=int(req.crop_size),
+                seed=use_seed,
+                use_lora_bypass=use_lora_bypass,
+                use_slg=use_slg,
+                status_cb=_set_lbl,
+            )
+            fname = f"faces_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
+            out_path = img_dir / fname
+            out_path.write_bytes(out_bytes)
+            is_nsfw, nsfw_score = _detect_nsfw_safe(settings.db_path, out_path)
+            row = create_studio_image(
+                settings.db_path,
+                {
+                    "filename": fname,
+                    "mode": "create",
+                    "preset_id": src_row["preset_id"],
+                    "preset_name": src_row["preset_name"],
+                    "prompt": str(src_row.get("prompt") or ""),
+                    "negative_prompt": str(src_row.get("negative_prompt") or ""),
+                    "loras": used_loras,
+                    "width": int(base_img.size[0]),
+                    "height": int(base_img.size[1]),
+                    "steps": use_steps,
+                    "cfg": use_cfg,
+                    "seed": use_seed,
+                    "source_image_id": image_id,
+                    "is_nsfw": is_nsfw,
+                    "nsfw_score": nsfw_score,
+                },
+            )
+            with _STUDIO_LOCK:
+                job_state["created_images"].append(decorate_studio_image(row))
+                job_state["completed"] = len(active_targets)
+                job_state["status"] = "done"
+                job_state["current_label"] = "Hoàn tất"
+        except Exception as exc:
+            with _STUDIO_LOCK:
+                job_state["status"] = "failed"
+                job_state["current_label"] = str(exc)
+                job_state["errors"].append(str(exc))
+
+    if sync_for_test:
+        _run()
+    else:
+        t = threading.Thread(target=_run, daemon=True, name="studio-face-redraw")
         t.start()
 
     return get_studio_job_status() or {}

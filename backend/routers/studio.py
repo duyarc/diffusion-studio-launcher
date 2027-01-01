@@ -9,15 +9,22 @@ from fastapi.responses import FileResponse
 
 from backend.config import Settings, get_settings
 from backend.db import list_studio_images
-from backend.models import StudioGenerateRequest, StudioHiresRequest, StudioImageOut
+from backend.models import (
+    StudioFaceRedrawRequest,
+    StudioGenerateRequest,
+    StudioHiresRequest,
+    StudioImageOut,
+)
 from backend.services.face_likeness import score_studio_images_likeness
 from backend.services.nsfw_detector import scan_unclassified_studio_images
 from backend.services.studio_service import (
     cancel_studio_job,
+    detect_studio_image_faces,
     get_studio_job_status,
     list_all_studio_images,
     remove_studio_image,
     resolve_safe_studio_file,
+    start_studio_face_redraw,
     start_studio_generation,
     start_studio_hires,
 )
@@ -110,6 +117,37 @@ def api_hires_studio_image(
     req = payload or StudioHiresRequest()
     try:
         return start_studio_hires(settings, image_id, req)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/images/{image_id}/faces")
+def api_detect_studio_image_faces(
+    image_id: int,
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    try:
+        return detect_studio_image_faces(settings, image_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/images/{image_id}/face-redraw")
+def api_face_redraw_studio_image(
+    image_id: int,
+    payload: StudioFaceRedrawRequest,
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    try:
+        return start_studio_face_redraw(settings, image_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except FileNotFoundError as exc:

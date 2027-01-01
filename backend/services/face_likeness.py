@@ -242,11 +242,11 @@ class _FaceScorer:
         self._anchor_cache[key] = centers
         return centers
 
-    def _detect_once(self, rgb: np.ndarray) -> tuple[np.ndarray | None, float | None]:
-        """Return (kps_5x2, score) for the largest face in rgb, or (None, None)."""
+    def _detect_all_raw(self, rgb: np.ndarray) -> list[tuple[np.ndarray, np.ndarray, float]]:
+        """Return list of (bbox_xyxy, kps_5x2, score) for all NMS-kept faces in rgb."""
         h, w = rgb.shape[:2]
         if h < 16 or w < 16:
-            return None, None
+            return []
 
         im_ratio = float(h) / float(w)
         if im_ratio > 1.0:
@@ -316,22 +316,34 @@ class _FaceScorer:
             kps_list.append(kp)
 
         if not scores_list:
-            return None, None
+            return []
 
         all_scores = np.concatenate(scores_list, axis=0)
         all_bboxes = np.concatenate(bboxes_list, axis=0) / det_scale
         all_kps = np.concatenate(kps_list, axis=0) / det_scale
 
         keep = _nms(all_bboxes, all_scores, _DET_NMS_IOU)
-        if not keep:
-            return None, None
+        results: list[tuple[np.ndarray, np.ndarray, float]] = []
+        for i in keep:
+            results.append(
+                (
+                    all_bboxes[i].astype(np.float64),
+                    all_kps[i].astype(np.float64),
+                    float(all_scores[i]),
+                )
+            )
+        return results
 
-        best_idx = max(
-            keep,
-            key=lambda i: max(0.0, all_bboxes[i, 2] - all_bboxes[i, 0])
-            * max(0.0, all_bboxes[i, 3] - all_bboxes[i, 1]),
+    def _detect_once(self, rgb: np.ndarray) -> tuple[np.ndarray | None, float | None]:
+        """Return (kps_5x2, score) for the largest face in rgb, or (None, None)."""
+        raw = self._detect_all_raw(rgb)
+        if not raw:
+            return None, None
+        _, kps, score = max(
+            raw,
+            key=lambda item: max(0.0, item[0][2] - item[0][0]) * max(0.0, item[0][3] - item[0][1]),
         )
-        return all_kps[best_idx].astype(np.float64), float(all_scores[best_idx])
+        return kps, score
 
     def _embed_crop(self, aligned_rgb: np.ndarray, channel_order: str) -> np.ndarray:
         img = aligned_rgb.astype(np.float32)
@@ -388,6 +400,125 @@ def _get_scorer(db_path: Path) -> _FaceScorer:
 def _cosine(a: np.ndarray, b: np.ndarray) -> float:
     val = float(np.dot(_l2_normalize(a), _l2_normalize(b)))
     return max(0.0, min(1.0, val))
+
+
+def detect_faces_in_image(
+    db_path: Path,
+    image_path: Path,
+    *,
+    max_faces: int = 6,
+) -> dict[str, Any]:
+    """Detect faces in image_path, sorted left-to-right."""
+    scorer = _get_scorer(db_path)
+    scorer._ensure_loaded()
+    with Image.open(image_path) as im:
+        rgb = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
+    h, w = rgb.shape[:2]
+    raw = scorer._detect_all_raw(rgb)
+    filtered: list[tuple[np.ndarray, np.ndarray, float]] = []
+    for bbox, kps, score in raw:
+        x1 = max(0.0, min(float(w), float(bbox[0])))
+        y1 = max(0.0, min(float(h), float(bbox[1])))
+        x2 = max(0.0, min(float(w), float(bbox[2])))
+        y2 = max(0.0, min(float(h), float(bbox[3])))
+        if min(x2 - x1, y2 - y1) < 24.0:
+            continue
+        filtered.append((np.array([x1, y1, x2, y2], dtype=np.float64), kps, score))
+    filtered.sort(key=lambda item: (item[0][0] + item[0][2]) * 0.5)
+    filtered = filtered[: max(1, int(max_faces))]
+    faces: list[dict[str, Any]] = []
+    for idx, (bbox, _kps, score) in enumerate(filtered):
+        x1, y1, x2, y2 = [float(v) for v in bbox]
+        faces.append(
+            {
+                "index": idx,
+                "bbox": [round(x1, 1), round(y1, 1), round(x2, 1), round(y2, 1)],
+                "norm_bbox": [
+                    round(x1 / max(1.0, float(w)), 4),
+                    round(y1 / max(1.0, float(h)), 4),
+                    round(x2 / max(1.0, float(w)), 4),
+                    round(y2 / max(1.0, float(h)), 4),
+                ],
+                "score": round(float(score), 4),
+            }
+        )
+    return {"width": int(w), "height": int(h), "faces": faces}
+
+
+def match_faces_to_datasets(
+    db_path: Path,
+    image_path: Path,
+    faces: list[dict[str, Any]],
+    dataset_ids: list[str | None],
+) -> list[int | None]:
+    """Assign each dataset slot to a distinct detected face index (AdaFace greedy max, fallback L->R)."""
+    n_faces = len(faces)
+    n_slots = len(dataset_ids)
+    if n_faces == 0 or n_slots == 0:
+        return [None] * n_slots
+
+    def _fallback() -> list[int | None]:
+        return [i if i < n_faces else None for i in range(n_slots)]
+
+    try:
+        scorer = _get_scorer(db_path)
+        scorer._ensure_loaded()
+        order = _EMBED_CHANNEL_ORDER.lower()
+        with Image.open(image_path) as im:
+            rgb = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
+        h, w = rgb.shape[:2]
+        raw = scorer._detect_all_raw(rgb)
+        raw_filtered = [
+            (np.array([max(0.0, min(w, float(b[0]))), max(0.0, min(h, float(b[1]))), max(0.0, min(w, float(b[2]))), max(0.0, min(h, float(b[3])))], dtype=np.float64), kps)
+            for b, kps, _s in raw
+            if min(float(b[2] - b[0]), float(b[3] - b[1])) >= 24.0
+        ]
+        raw_filtered.sort(key=lambda item: (item[0][0] + item[0][2]) * 0.5)
+        raw_filtered = raw_filtered[:n_faces]
+        if len(raw_filtered) != n_faces:
+            return _fallback()
+
+        face_embs: list[np.ndarray] = []
+        for _bbox, kps in raw_filtered:
+            aligned = _align_face_112(rgb, kps)
+            v1 = scorer._embed_crop(aligned, order)
+            v2 = scorer._embed_crop(np.ascontiguousarray(aligned[:, ::-1, :]), order)
+            face_embs.append(_l2_normalize(v1 + v2))
+
+        anchors_by_slot: list[list[np.ndarray]] = []
+        has_any_anchor = False
+        for ds_id in dataset_ids:
+            if not ds_id:
+                anchors_by_slot.append([])
+                continue
+            anc, _base, _names = get_dataset_anchors(db_path, ds_id)
+            anchors_by_slot.append(anc)
+            if anc:
+                has_any_anchor = True
+        if not has_any_anchor:
+            return _fallback()
+
+        import itertools
+
+        best_assign: list[int | None] | None = None
+        best_score = -1.0
+        if n_slots <= 4 and n_faces <= 6:
+            pool = list(range(n_faces))
+            if n_slots <= n_faces:
+                for perm in itertools.permutations(pool, n_slots):
+                    tot = 0.0
+                    for s_idx, f_idx in enumerate(perm):
+                        ancs = anchors_by_slot[s_idx]
+                        if ancs:
+                            tot += sum(_cosine(face_embs[f_idx], a) for a in ancs) / len(ancs)
+                    if tot > best_score:
+                        best_score = tot
+                        best_assign = list(perm)
+        if best_assign is not None:
+            return best_assign
+        return _fallback()
+    except Exception:
+        return _fallback()
 
 
 def get_or_compute_embedding(

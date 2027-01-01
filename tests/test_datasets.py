@@ -557,3 +557,85 @@ def test_default_short_caption_and_only_default_auto_caption(tmp_path: Path) -> 
         assert called == 1
     finally:
         app.dependency_overrides.clear()
+
+
+def test_extract_and_patch_dataset_appearance_profile(tmp_path: Path) -> None:
+    from backend.services.caption_service import extract_dataset_appearance_profile
+
+    settings = Settings(
+        db_path=tmp_path / "studio.db",
+        runpod_api_key="rp_key",
+        hf_token="hf_unused",
+        gemini_api_key="gem_test_key",
+        gemini_model="gemini-2.5-flash",
+    )
+    init_db(settings.db_path)
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        client = TestClient(app)
+        ds_id = client.post(
+            "/api/datasets",
+            json={"name": "Duy", "trigger_word": "tdduy", "subject_class": "young man"},
+        ).json()["id"]
+        client.post(
+            f"/api/datasets/{ds_id}/upload",
+            files=[
+                ("files", ("c1.png", TINY_PNG, "image/png")),
+                ("files", ("m1.png", TINY_PNG, "image/png")),
+                ("files", ("f1.png", TINY_PNG, "image/png")),
+            ],
+            data={
+                "metadata_json": json.dumps(
+                    [
+                        {"is_selected": True, "shot_type": "closeup"},
+                        {"is_selected": True, "shot_type": "medium"},
+                        {"is_selected": True, "shot_type": "full"},
+                    ]
+                )
+            },
+        )
+        gem_calls = 0
+
+        def gem_handler(req: httpx.Request) -> httpx.Response:
+            nonlocal gem_calls
+            gem_calls += 1
+            body = json.loads(req.content.decode())
+            # 3 inline images + 1 text prompt
+            assert len(body["contents"][0]["parts"]) == 4
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"text": "a young Vietnamese man in his late 20s with short black hair, clean-shaven oval face, lean build."}
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+
+        prof = extract_dataset_appearance_profile(
+            settings, ds_id, force=False, transport=httpx.MockTransport(gem_handler)
+        )
+        assert prof == "a young Vietnamese man in his late 20s with short black hair, clean-shaven oval face, lean build"
+        assert gem_calls == 1
+
+        # Cached call does NOT hit Gemini again
+        prof2 = extract_dataset_appearance_profile(
+            settings, ds_id, force=False, transport=httpx.MockTransport(gem_handler)
+        )
+        assert prof2 == prof
+        assert gem_calls == 1
+
+        # PATCH allows manual override
+        patched = client.patch(
+            f"/api/datasets/{ds_id}",
+            json={"appearance_profile": "a young man with wavy dark hair and athletic build"},
+        )
+        assert patched.status_code == 200
+        assert patched.json()["appearance_profile"] == "a young man with wavy dark hair and athletic build"
+    finally:
+        app.dependency_overrides.clear()

@@ -2175,6 +2175,14 @@
               <option value="anime boy"></option>
             </datalist>
           </div>
+
+          <div class="field">
+            <label for="ds-appearance">Ngoại hình cố định <i class="tip" tabindex="0" data-tip="Tự trích 1 lần từ 3 ảnh gốc (tóc, dáng mặt, tông da, dáng người) để mô tả tự động ở Pass 1 khi ghép 2 nhân vật.">i</i></label>
+            <div class="row-flex">
+              <input id="ds-appearance" type="text" placeholder="Tự trích khi dùng 2 nhân vật..." onkeydown="if(event.key==='Enter'){this.blur();}" onblur="saveDatasetAppearance()" />
+              <button id="btn-ds-appearance" class="btn-ghost btn-icon" type="button" title="Tự trích lại ngoại hình từ ảnh gốc" aria-label="Tự trích lại ngoại hình" onclick="refreshDatasetAppearance()">✦</button>
+            </div>
+          </div>
         </div>
 
         <!-- Right Main Workspace -->
@@ -2352,6 +2360,10 @@
               </div>
               <select id="st-lora-picker" style="display:none;margin-bottom:6px;" onchange="addStudioLora(this.value);this.value='';this.style.display='none';"></select>
               <div id="st-lora-list"></div>
+              <label id="st-twochar-wrap" style="display:none;align-items:flex-start;gap:7px;font-size:12px;color:var(--muted);margin-top:8px;cursor:pointer;line-height:1.35;">
+                <input id="st-twochar-chk" type="checkbox" checked style="width:auto;margin-top:2px;accent-color:var(--accent);" />
+                <span>Chế độ 2 nhân vật <i class="tip" tabindex="0" data-tip="Pass 1 tạo bố cục theo ngoại hình (không chồng LoRA), Pass 2 tự cắt vùng đầu 768px vẽ riêng từng LoRA để tránh lai mặt.">i</i></span>
+              </label>
             </div>
           </div>
 
@@ -2783,6 +2795,7 @@
       <div id="lb-stage" class="lb-stage">
         <button id="lb-prev" class="lb-nav prev" type="button" aria-label="Ảnh trước" onclick="stepStudioLightbox(-1)">‹</button>
         <img id="lb-ins-img" alt="Preview" onclick="handleLightboxImgClick()" />
+        <div id="lb-face-overlay" style="display:none;position:absolute;inset:0;pointer-events:none;z-index:4;"></div>
         <button id="lb-next" class="lb-nav next" type="button" aria-label="Ảnh sau" onclick="stepStudioLightbox(1)">›</button>
       </div>
       <div class="lb-side">
@@ -2827,6 +2840,7 @@
       activePodStage: null,
       lastMultiPodSyncTs: 0,
       preTrainCaptionDatasetId: null,
+      lbFaceRedrawData: null,
       pendingAutoGen: null,
       pendingRegen: null,
       regenJob: null,
@@ -4067,6 +4081,9 @@
 
     function closeLightbox() {
       state.lightboxStudioId = null;
+      state.lbFaceRedrawData = null;
+      const ov = $("lb-face-overlay");
+      if (ov) { ov.style.display = "none"; ov.innerHTML = ""; }
       $("lightbox").classList.remove("open");
     }
 
@@ -4075,6 +4092,9 @@
       if (idx < 0) return;
       const im = state.studioImages[idx];
       state.lightboxStudioId = im.id;
+      state.lbFaceRedrawData = null;
+      const ov = $("lb-face-overlay");
+      if (ov) { ov.style.display = "none"; ov.innerHTML = ""; }
       const simple = $("lightbox-img");
       const ins = $("lightbox-inspector");
       if (simple) simple.style.display = "none";
@@ -4214,6 +4234,7 @@
       const showReblur = Boolean(im.is_nsfw) && !isStudioImageBlurred(im);
       $("lb-ins-foot").innerHTML = `
         ${primaryHtml}
+        <button type="button" class="btn-sm btn-block" onclick="openLightboxFaceRedraw(${im.id})">Vẽ lại mặt</button>
         <div class="lb-acts-row">
           <button type="button" class="btn-sm" onclick="closeLightbox();editFromGallery(${im.id})">Sửa</button>
           <a class="btn-sm" href="${esc(im.url)}" download="${esc(im.filename)}">Tải về</a>
@@ -4221,6 +4242,173 @@
         </div>
         ${showReblur ? `<button type="button" class="btn-ghost btn-sm btn-block" onclick="toggleStudioNsfwBlur(${im.id})">Làm mờ lại</button>` : ""}
       `;
+    }
+
+    function clearFaceOverlay() {
+      const ov = $("lb-face-overlay");
+      if (ov) {
+        ov.style.display = "none";
+        ov.innerHTML = "";
+      }
+    }
+
+    function renderFaceOverlayBoxes() {
+      const ov = $("lb-face-overlay");
+      const stage = $("lb-stage");
+      const img = $("lb-ins-img");
+      const data = state.lbFaceRedrawData;
+      if (!ov || !stage || !img || !data || !(data.faces || []).length) {
+        clearFaceOverlay();
+        return;
+      }
+      const sRect = stage.getBoundingClientRect();
+      const iRect = img.getBoundingClientRect();
+      if (!iRect.width || !iRect.height) return;
+      const offX = iRect.left - sRect.left;
+      const offY = iRect.top - sRect.top;
+      ov.style.display = "block";
+      ov.innerHTML = data.faces.map((f, idx) => {
+        const nb = f.norm_bbox || [0, 0, 0, 0];
+        const left = offX + nb[0] * iRect.width;
+        const top = offY + nb[1] * iRect.height;
+        const width = Math.max(20, (nb[2] - nb[0]) * iRect.width);
+        const height = Math.max(20, (nb[3] - nb[1]) * iRect.height);
+        return `<div style="position:absolute;left:${left.toFixed(1)}px;top:${top.toFixed(1)}px;width:${width.toFixed(1)}px;height:${height.toFixed(1)}px;border:2px dashed #60a5fa;border-radius:6px;box-shadow:0 0 0 1px rgba(0,0,0,0.45);"><span style="position:absolute;top:-11px;left:-1px;background:#2563eb;color:#fff;font-size:11px;font-weight:700;padding:1px 6px;border-radius:999px;line-height:1.3;">${idx + 1}</span></div>`;
+      }).join("");
+    }
+
+    window.addEventListener("resize", () => {
+      if (state.lbFaceRedrawData && $("lightbox")?.classList.contains("open")) {
+        renderFaceOverlayBoxes();
+      }
+    });
+
+    async function openLightboxFaceRedraw(imageId) {
+      const im = (state.studioImages || []).find((x) => Number(x.id) === Number(imageId));
+      if (!im) return;
+      if (isStudioImageBlurred(im)) {
+        toggleStudioNsfwBlur(imageId);
+      }
+      try {
+        showToast("Đang nhận diện khuôn mặt...");
+        const data = await api(`/api/studio/images/${imageId}/faces`);
+        const faces = data.faces || [];
+        if (!faces.length) {
+          showToast("Không phát hiện khuôn mặt nào trong ảnh.", true);
+          return;
+        }
+        state.lbFaceRedrawData = data;
+        const imgEl = $("lb-ins-img");
+        if (imgEl && !imgEl.complete) {
+          imgEl.onload = () => renderFaceOverlayBoxes();
+        }
+        requestAnimationFrame(renderFaceOverlayBoxes);
+
+        const loraOpts = state.loras || [];
+        const suggested = data.suggested_lora_ids || [];
+        const rowsHtml = faces.map((f, idx) => {
+          const sugId = suggested[idx] != null ? Number(suggested[idx]) : "";
+          const opts = [
+            `<option value="">Giữ nguyên</option>`,
+            ...loraOpts.map((l) => `<option value="${l.id}"${Number(l.id) === sugId ? " selected" : ""}>${esc(l.name)}</option>`),
+          ].join("");
+          return `
+            <div style="display:flex;flex-direction:column;gap:4px;padding:8px 0;border-bottom:1px solid var(--border);">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
+                <span style="font-weight:600;">Mặt #${idx + 1}</span>
+                <span id="lb-fr-str-val-${idx}" class="mono dim">1.15</span>
+              </div>
+              <select id="lb-fr-lora-${idx}" style="font-size:12px;">${opts}</select>
+              <input id="lb-fr-str-${idx}" type="range" min="0.5" max="1.5" step="0.05" value="1.15" oninput="const el=$('lb-fr-str-val-${idx}');if(el)el.textContent=Number(this.value).toFixed(2);" />
+            </div>
+          `;
+        }).join("");
+
+        $("lb-ins-body").innerHTML = `
+          <div>
+            <div class="lb-sec-head"><span>Vẽ lại mặt (${faces.length})</span></div>
+            ${rowsHtml}
+          </div>
+          <details class="adv" style="margin-top:8px;">
+            <summary>Nâng cao</summary>
+            <div class="grid-2">
+              <div class="field">
+                <label for="lb-fr-denoise">Denoise</label>
+                <input id="lb-fr-denoise" type="number" step="0.05" min="0.2" max="0.85" value="0.55" />
+              </div>
+              <div class="field">
+                <label for="lb-fr-crop">Crop px</label>
+                <select id="lb-fr-crop">
+                  <option value="768" selected>768</option>
+                  <option value="896">896</option>
+                </select>
+              </div>
+            </div>
+          </details>
+        `;
+        $("lb-ins-foot").innerHTML = `
+          <div class="lb-primary-row">
+            <button type="button" class="btn-ghost btn-sm" onclick="cancelLightboxFaceRedraw()">Hủy</button>
+            <button type="button" class="btn-primary btn-sm" onclick="applyLightboxFaceRedraw(${imageId})">Áp dụng</button>
+          </div>
+        `;
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    function cancelLightboxFaceRedraw() {
+      state.lbFaceRedrawData = null;
+      clearFaceOverlay();
+      const idx = (state.studioImages || []).findIndex((x) => Number(x.id) === Number(state.lightboxStudioId));
+      if (idx >= 0) renderStudioLightbox(state.studioImages[idx], idx);
+    }
+
+    async function applyLightboxFaceRedraw(imageId) {
+      const data = state.lbFaceRedrawData;
+      if (!data || !(data.faces || []).length) return;
+      const targets = [];
+      data.faces.forEach((f, idx) => {
+        const lidRaw = $(`lb-fr-lora-${idx}`)?.value || "";
+        if (!lidRaw) return;
+        targets.push({
+          face_index: Number(f.index ?? idx),
+          bbox: f.bbox,
+          lora_id: Number(lidRaw),
+          strength: Number($(`lb-fr-str-${idx}`)?.value || 1.15),
+        });
+      });
+      if (!targets.length) {
+        showToast("Chọn LoRA cho ít nhất 1 khuôn mặt.", true);
+        return;
+      }
+      const denoise = Number($("lb-fr-denoise")?.value || 0.55);
+      const crop_size = Number($("lb-fr-crop")?.value || 768);
+      try {
+        await loadSessions();
+      } catch {}
+      const mossPod = state.sessions.find(
+        (s) => !["terminated", "stopped", "error"].includes(s.status)
+          && !String(s.name || "").toLowerCase().includes("train")
+          && !String(s.preset_id || "").includes("klein")
+      );
+      try {
+        state.studioJob = await api(`/api/studio/images/${imageId}/face-redraw`, {
+          method: "POST",
+          body: JSON.stringify({
+            targets,
+            denoise,
+            crop_size,
+            pod_id: mossPod ? mossPod.pod_id : null,
+          }),
+        });
+        closeLightbox();
+        renderStudioProgress();
+        startStudioPolling();
+        showToast(`Đang vẽ lại ${targets.length} khuôn mặt — ảnh mới sẽ lưu vào Gallery.`);
+      } catch (e) {
+        showToast(e.message, true);
+      }
     }
 
     function copyStudioLightboxPrompt() {
@@ -4593,11 +4781,54 @@
       }
     }
 
+    async function saveDatasetAppearance() {
+      if (!state.currentDataset) return;
+      const inp = $("ds-appearance");
+      if (!inp) return;
+      const next = inp.value.trim();
+      const prev = (state.currentDataset.appearance_profile || "").trim();
+      if (next === prev) return;
+      try {
+        const updated = await api(`/api/datasets/${encodeURIComponent(state.currentDataset.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ appearance_profile: next }),
+        });
+        state.currentDataset = updated;
+        showToast(next ? "Đã lưu ngoại hình cố định." : "Đã xóa ngoại hình cố định.");
+      } catch (e) {
+        inp.value = prev;
+        showToast(e.message, true);
+      }
+    }
+
+    async function refreshDatasetAppearance() {
+      if (!state.currentDataset) return;
+      const btn = $("btn-ds-appearance");
+      if (btn) btn.disabled = true;
+      try {
+        const updated = await api(`/api/datasets/${encodeURIComponent(state.currentDataset.id)}/appearance-profile`, {
+          method: "POST",
+        });
+        state.currentDataset = updated;
+        const inp = $("ds-appearance");
+        if (inp) inp.value = updated.appearance_profile || "";
+        showToast(updated.appearance_profile ? "Đã trích xuất ngoại hình cố định." : "Không trích xuất được ngoại hình (kiểm tra Gemini API key).");
+      } catch (e) {
+        showToast(e.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
     function renderDatasetView() {
       const ds = state.currentDataset;
       $("ds-trigger").value = ds ? ds.trigger_word : "";
       const clsInp = $("ds-class");
       if (clsInp) clsInp.value = ds ? (ds.subject_class || "") : "";
+      const appInp = $("ds-appearance");
+      if (appInp) appInp.value = ds ? (ds.appearance_profile || "") : "";
+      const appBtn = $("btn-ds-appearance");
+      if (appBtn) appBtn.disabled = !ds || !state.datasetImages.some((im) => im.kind === "source");
       const detBtn = $("btn-ds-detect-class");
       if (detBtn) detBtn.disabled = !ds || !state.datasetImages.some((im) => im.kind === "source");
       const menuBtn = $("btn-ds-menu");
@@ -6860,6 +7091,10 @@
     function renderStudioLoras() {
       const box = $("st-lora-list");
       const trigBox = $("st-triggers");
+      const twoWrap = $("st-twochar-wrap");
+      if (twoWrap) {
+        twoWrap.style.display = state.studioLoras.length >= 2 ? "flex" : "none";
+      }
       if (!box) return;
       if (!state.studioLoras.length) {
         box.innerHTML = `<div class="dim" style="font-size:12px;">Chưa gắn LoRA nào.</div>`;
@@ -7470,6 +7705,9 @@
         loras: state.studioMode === "create"
           ? state.studioLoras.map((l) => ({ id: l.id, name: l.name, filename: l.filename, strength: l.strength }))
           : [],
+        two_character_mode: state.studioMode === "create"
+          && state.studioLoras.length >= 2
+          && Boolean($("st-twochar-chk")?.checked),
         aspect_ratio: $("st-ratio").value || "3:4",
         count: Number($("st-count").value || 1),
         steps: stepsRaw ? Number(stepsRaw) : null,

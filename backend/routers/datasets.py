@@ -34,6 +34,7 @@ from backend.models import (
 )
 from backend.services.caption_service import (
     cancel_caption_job,
+    extract_dataset_appearance_profile,
     get_caption_job_status,
     start_dataset_auto_caption,
 )
@@ -164,6 +165,8 @@ def api_patch_dataset(
             updates["name"] = new_trigger
     if payload.subject_class is not None:
         updates["subject_class"] = new_class
+    if payload.appearance_profile is not None:
+        updates["appearance_profile"] = payload.appearance_profile.strip()
     if updates:
         update_dataset(settings.db_path, dataset_id, **updates)
 
@@ -378,6 +381,21 @@ def api_generate_dataset(
 def api_cancel_dataset_generation(dataset_id: str) -> dict[str, Any]:
     ok = cancel_dataset_job(dataset_id)
     return {"ok": ok, "job": get_dataset_job_status(dataset_id)}
+
+
+@router.post("/{dataset_id}/appearance-profile", response_model=DatasetOut)
+def api_refresh_dataset_appearance_profile(
+    dataset_id: str,
+    settings: Settings = Depends(get_settings),
+) -> DatasetOut:
+    try:
+        extract_dataset_appearance_profile(settings, dataset_id, force=True)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    ds = get_dataset(settings.db_path, dataset_id)
+    if not ds:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    return DatasetOut(**ds)
 
 
 @router.post("/{dataset_id}/auto-caption")

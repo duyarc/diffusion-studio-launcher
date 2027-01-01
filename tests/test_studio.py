@@ -201,7 +201,7 @@ def test_studio_create_auto_hotload_and_gallery_crud(tmp_path: Path) -> None:
         agent_transport=httpx.MockTransport(agent_handler),
         sync_for_test=True,
     )
-    assert job["status"] == "done"
+    assert job["status"] == "done", job.get("errors")
     assert job["completed"] == 1
     assert any(c.startswith("POST /sync") for c in hotload_seen)
 
@@ -284,7 +284,7 @@ def test_studio_edit_with_source_and_mask(tmp_path: Path) -> None:
         comfy_transport=httpx.MockTransport(comfy_handler),
         sync_for_test=True,
     )
-    assert job["status"] == "done"
+    assert job["status"] == "done", job.get("errors")
     assert len(uploads) == 2  # source + mask
     assert "60" in submitted_wf and "61" in submitted_wf
     assert submitted_wf["57"]["inputs"]["images"] == ["61", 0]  # type: ignore[index]
@@ -379,7 +379,7 @@ def test_studio_hires_preserves_loras_and_creates_new_image(tmp_path: Path) -> N
         comfy_transport=httpx.MockTransport(comfy_handler),
         sync_for_test=True,
     )
-    assert job["status"] == "done"
+    assert job["status"] == "done", job.get("errors")
     assert submitted_wf["20"]["class_type"] == "LoadImage"  # type: ignore[index]
     assert submitted_wf["21"]["class_type"] == "ImageScale"  # type: ignore[index]
     assert submitted_wf["21"]["inputs"]["width"] == 1344  # type: ignore[index]
@@ -407,3 +407,185 @@ def test_studio_hires_preserves_loras_and_creates_new_image(tmp_path: Path) -> N
         assert r_dup.status_code == 400
     finally:
         app.dependency_overrides.clear()
+
+
+def test_two_char_helpers_and_pipeline_and_pro4500_default(tmp_path: Path, monkeypatch) -> None:
+    import io
+    import json
+    from PIL import Image
+    from backend.db import create_dataset, create_lora, get_pod_template
+    from backend.models import StudioFaceRedrawRequest, FaceRedrawTarget, StudioLoraSpec
+    import backend.services.studio_service as ss
+
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+
+    tpl = get_pod_template(s.db_path, "tpl-studio-moss")
+    assert tpl is not None
+    assert tpl["gpu_id"] == "NVIDIA RTX PRO 4500 Blackwell"
+    assert tpl["cloud"] == "SECURE"
+
+    # Helper tests: rewrite, crop, composite
+    profiles = [
+        {"dataset_id": "duy-1", "trigger_word": "tdduy", "subject_class": "young man", "appearance_profile": "a young Vietnamese man with short black hair, lean build"},
+        {"dataset_id": "td-1", "trigger_word": "trieudang", "subject_class": "young woman", "appearance_profile": "a young Vietnamese woman with long dark brown hair, slender build"},
+    ]
+    rewritten = ss._rewrite_pass1_two_char_prompt("a young man tdduy and young woman trieudang at a cafe", profiles)
+    assert "tdduy" not in rewritten and "trieudang" not in rewritten
+    assert "short black hair" in rewritten and "long dark brown hair" in rewritten
+
+    base_im = Image.new("RGB", (1152, 896), (120, 130, 140))
+    crop, box = ss._crop_face_region(base_im, [200, 150, 360, 330], target_size=768)
+    assert crop.size == (768, 768)
+    redrawn = Image.new("RGB", (768, 768), (220, 100, 100))
+    comp = ss._composite_face_crop(base_im, redrawn, box)
+    assert comp.size == (1152, 896)
+    # Center of face region changed, far corner untouched
+    assert comp.getpixel((280, 220)) != (120, 130, 140)
+    assert comp.getpixel((1140, 880)) == (120, 130, 140)
+
+    # Full 1.B generation pipeline: Pass 1 (0 LoRA) -> Pass 2 (2 single-LoRA redraws)
+    now = utc_now_iso()
+    create_pod_session(
+        s.db_path,
+        {
+            "pod_id": "pod_2c",
+            "name": "tpl-studio-moss",
+            "gpu_id": "NVIDIA RTX PRO 4500 Blackwell",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.72,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "agent_token": "tok_2c",
+            "comfy_url": "https://pod_2c-8188.proxy.runpod.net",
+            "agent_url": "https://pod_2c-8189.proxy.runpod.net",
+            "status": "ready",
+            "disk_gb": 45,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 8,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+    create_dataset(s.db_path, {"id": "duy-1", "name": "Duy", "trigger_word": "tdduy", "subject_class": "young man"})
+    create_dataset(s.db_path, {"id": "td-1", "name": "TD", "trigger_word": "trieudang", "subject_class": "young woman"})
+    from backend.db import update_dataset
+    update_dataset(s.db_path, "duy-1", appearance_profile="a young Vietnamese man with short black hair")
+    update_dataset(s.db_path, "td-1", appearance_profile="a young Vietnamese woman with long dark hair")
+
+    l1 = create_lora(s.db_path, {"name": "tdduy (step 1472)", "base_model": "MOSS Image", "source": "hf_private", "filename": "tdduy_step1472.safetensors", "trigger_words": ["tdduy"]})
+    l2 = create_lora(s.db_path, {"name": "trieudang_moss (step 1260)", "base_model": "MOSS Image", "source": "hf_private", "filename": "trieudang_moss_step1260.safetensors", "trigger_words": ["trieudang"]})
+
+    buf = io.BytesIO()
+    base_im.save(buf, format="PNG")
+    png_sample = buf.getvalue()
+
+    submitted_wfs: list[dict[str, object]] = []
+    call_n = {"n": 0}
+
+    def comfy_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/object_info/UNETLoader":
+            return httpx.Response(200, json={"UNETLoader": {"input": {"required": {"unet_name": [["snofs_moss_int8_convrot.safetensors"]]}}}})
+        if req.url.path == "/object_info/CLIPLoader":
+            return httpx.Response(200, json={"CLIPLoader": {"input": {"required": {"clip_name": [["qwen3.5_9b.safetensors"]]}}}})
+        if req.url.path == "/object_info/VAELoader":
+            return httpx.Response(200, json={"VAELoader": {"input": {"required": {"vae_name": [["flux2-vae.safetensors"]]}}}})
+        if req.url.path == "/object_info/LoraLoaderModelOnly":
+            return httpx.Response(200, json={"LoraLoaderModelOnly": {"input": {"required": {"lora_name": [["tdduy_step1472.safetensors", "trieudang_moss_step1260.safetensors"]]}}}})
+        if req.url.path == "/object_info/LoraLoaderBypassModelOnly":
+            return httpx.Response(200, json={"LoraLoaderBypassModelOnly": {}})
+        if req.url.path == "/object_info/SkipLayerGuidanceDiTSimple":
+            return httpx.Response(200, json={"SkipLayerGuidanceDiTSimple": {}})
+        if req.url.path == "/upload/image":
+            return httpx.Response(200, json={"name": "up_face.png", "subfolder": ""})
+        if req.url.path == "/prompt":
+            call_n["n"] += 1
+            submitted_wfs.append(json.loads(req.content.decode())["prompt"])
+            return httpx.Response(200, json={"prompt_id": f"p_{call_n['n']}"})
+        if req.url.path.startswith("/history/p_"):
+            pid = req.url.path.split("/")[-1]
+            return httpx.Response(200, json={pid: {"status": {"status_str": "success"}, "outputs": {"9": {"images": [{"filename": "o.png", "subfolder": "", "type": "output"}]}}}})
+        if req.url.path == "/view":
+            return httpx.Response(200, content=png_sample, headers={"content-type": "image/png"})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        ss,
+        "detect_faces_in_image",
+        lambda db_path, img_path, max_faces=6: {
+            "width": 1152,
+            "height": 896,
+            "faces": [
+                {"index": 0, "bbox": [180.0, 140.0, 340.0, 320.0], "norm_bbox": [0.15, 0.15, 0.3, 0.35], "score": 0.92},
+                {"index": 1, "bbox": [700.0, 150.0, 860.0, 330.0], "norm_bbox": [0.6, 0.16, 0.75, 0.36], "score": 0.91},
+            ],
+        },
+    )
+    monkeypatch.setattr(ss, "match_faces_to_datasets", lambda db_path, img_path, faces, ds_ids: [0, 1])
+
+    job = start_studio_generation(
+        s,
+        StudioGenerateRequest(
+            mode="create",
+            preset_id="moss-image-sft-int8",
+            prompt="tdduy and trieudang having coffee together",
+            loras=[
+                StudioLoraSpec(id=l1["id"], name=l1["name"], filename=l1["filename"], strength=1.15),
+                StudioLoraSpec(id=l2["id"], name=l2["name"], filename=l2["filename"], strength=1.2),
+            ],
+            two_character_mode=True,
+            aspect_ratio="4:3",
+            count=1,
+            steps=30,
+            cfg=4.0,
+            seed=777,
+            pod_id="pod_2c",
+        ),
+        comfy_transport=httpx.MockTransport(comfy_handler),
+        sync_for_test=True,
+    )
+    assert job["status"] == "done", job.get("errors")
+    assert len(submitted_wfs) == 3
+    # Pass 1: NO LoRA loaded, rewritten appearance prompt
+    assert "10" not in submitted_wfs[0]
+    p1_text = submitted_wfs[0]["4"]["inputs"]["text"]  # type: ignore[index]
+    assert "tdduy" not in p1_text and "short black hair" in p1_text and "long dark hair" in p1_text
+    # Pass 2a & 2b: strictly 1 LoRA per face at 768x768
+    assert submitted_wfs[1]["10"]["inputs"]["lora_name"] == "tdduy_step1472.safetensors"  # type: ignore[index]
+    assert "11" not in submitted_wfs[1]
+    assert submitted_wfs[1]["21"]["inputs"]["width"] == 768  # type: ignore[index]
+    assert submitted_wfs[2]["10"]["inputs"]["lora_name"] == "trieudang_moss_step1260.safetensors"  # type: ignore[index]
+    assert "11" not in submitted_wfs[2]
+
+    created_id = job["created_images"][0]["id"]
+
+    # Test GET /faces and Lightbox face-redraw route
+    app.dependency_overrides[get_settings] = lambda: s
+    try:
+        client = TestClient(app)
+        rf = client.get(f"/api/studio/images/{created_id}/faces")
+        assert rf.status_code == 200
+        assert len(rf.json()["faces"]) == 2
+        assert rf.json()["suggested_lora_ids"] == [l1["id"], l2["id"]]
+    finally:
+        app.dependency_overrides.clear()
+
+    submitted_wfs.clear()
+    rj = ss.start_studio_face_redraw(
+        s,
+        created_id,
+        StudioFaceRedrawRequest(
+            targets=[
+                FaceRedrawTarget(face_index=0, bbox=[180.0, 140.0, 340.0, 320.0], lora_id=l1["id"], strength=1.15)
+            ],
+            denoise=0.55,
+            crop_size=768,
+            pod_id="pod_2c",
+        ),
+        comfy_transport=httpx.MockTransport(comfy_handler),
+        sync_for_test=True,
+    )
+    assert rj["status"] == "done"
+    assert len(submitted_wfs) == 1
+    assert submitted_wfs[0]["10"]["inputs"]["lora_name"] == "tdduy_step1472.safetensors"  # type: ignore[index]
+    assert len(list_all_studio_images(s)) == 2
