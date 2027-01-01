@@ -303,6 +303,7 @@ class DatasetOut(BaseModel):
     source_count: int = 0
     generated_count: int = 0
     selected_count: int = 0
+    uncaptioned_selected_count: int = 0
     anchor_count: int = 0
     flagged_count: int = 0
     created_at: str
@@ -319,6 +320,7 @@ class DatasetGenerateRequest(BaseModel):
 
 class DatasetAutoCaptionRequest(BaseModel):
     only_selected: bool = True
+    only_default_captions: bool = False
     image_ids: list[int] | None = None
 
 

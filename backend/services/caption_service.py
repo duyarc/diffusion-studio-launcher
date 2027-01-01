@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 
 from backend.config import Settings
-from backend.db import get_dataset, list_dataset_images, update_dataset_image
+from backend.db import get_dataset, is_default_short_caption, list_dataset_images, update_dataset_image
 from backend.services.dataset_service import dataset_images_dir, write_caption_txt
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -254,6 +254,7 @@ def start_dataset_auto_caption(
     dataset_id: str,
     *,
     only_selected: bool = True,
+    only_default_captions: bool = False,
     image_ids: list[int] | None = None,
     models: tuple[str, ...] = DEFAULT_VLM_MODELS,
     transport: httpx.BaseTransport | None = None,
@@ -281,6 +282,21 @@ def start_dataset_auto_caption(
         targets = [im for im in all_imgs if im.get("is_selected")]
     else:
         targets = list(all_imgs)
+
+    if only_default_captions and image_ids is None:
+        tw = str(ds.get("trigger_word") or "")
+        sc = str(ds.get("subject_class") or "")
+        targets = [im for im in targets if is_default_short_caption(im.get("caption") or "", tw, sc)]
+        if not targets:
+            return {
+                "dataset_id": dataset_id,
+                "status": "done",
+                "total": 0,
+                "completed": 0,
+                "failed": 0,
+                "model_used": None,
+                "error": None,
+            }
 
     if not targets:
         raise ValueError("Không có ảnh nào được chọn để tự ghi caption.")

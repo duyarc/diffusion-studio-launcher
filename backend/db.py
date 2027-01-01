@@ -1136,9 +1136,53 @@ def _row_to_dataset_image(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+_DEFAULT_CAPTION_BOILERPLATE = frozenset(
+    {
+        "closeup shot",
+        "close-up shot",
+        "medium shot",
+        "full shot",
+        "full body shot",
+        "front view",
+        "three quarter view",
+        "three-quarter view",
+        "side view",
+        "side profile",
+        "side profile view",
+        "profile view",
+        "portrait",
+        "original",
+        "photo",
+    }
+)
+
+
+def is_default_short_caption(
+    caption: str,
+    trigger_word: str = "",
+    subject_class: str = "",
+) -> bool:
+    """Return True when caption only contains trigger/class prefix and boilerplate shot/angle tags."""
+    raw = str(caption or "").strip().lower()
+    if not raw:
+        return True
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    tw = str(trigger_word or "").strip().lower()
+    sc = str(subject_class or "").strip().lower()
+    while parts:
+        head = parts[0]
+        if (tw and head == tw) or (sc and head == sc):
+            parts.pop(0)
+            continue
+        break
+    if not parts:
+        return True
+    return all(p in _DEFAULT_CAPTION_BOILERPLATE for p in parts)
+
+
 def _enrich_dataset_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
     imgs = conn.execute(
-        "SELECT kind, is_anchor, is_selected, flags_json FROM dataset_images WHERE dataset_id = ?",
+        "SELECT kind, is_anchor, is_selected, flags_json, caption FROM dataset_images WHERE dataset_id = ?",
         (row["id"],),
     ).fetchall()
     src_n = sum(1 for r in imgs if r["kind"] == "source")
@@ -1146,15 +1190,23 @@ def _enrich_dataset_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str,
     sel_n = sum(1 for r in imgs if r["is_selected"])
     anc_n = sum(1 for r in imgs if r["is_anchor"])
     flg_n = sum(1 for r in imgs if json.loads(r["flags_json"] or "[]"))
+    subj = (row["subject_class"] or "") if "subject_class" in row.keys() else ""
+    uncap_n = sum(
+        1
+        for r in imgs
+        if r["is_selected"]
+        and is_default_short_caption(r["caption"] or "", row["trigger_word"] or "", subj)
+    )
     return {
         "id": row["id"],
         "name": row["name"],
         "trigger_word": row["trigger_word"],
-        "subject_class": (row["subject_class"] or "") if "subject_class" in row.keys() else "",
+        "subject_class": subj,
         "pack_id": row["pack_id"],
         "source_count": src_n,
         "generated_count": gen_n,
         "selected_count": sel_n,
+        "uncaptioned_selected_count": uncap_n,
         "anchor_count": anc_n,
         "flagged_count": flg_n,
         "created_at": row["created_at"],

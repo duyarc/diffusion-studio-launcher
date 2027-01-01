@@ -462,3 +462,98 @@ def test_replace_dataset_image_file_updates_bytes_dims_and_flags(tmp_path: Path)
         assert missing.status_code == 404
     finally:
         app.dependency_overrides.clear()
+
+
+def test_default_short_caption_and_only_default_auto_caption(tmp_path: Path) -> None:
+    from backend.db import get_dataset, is_default_short_caption
+    from backend.services.caption_service import start_dataset_auto_caption
+
+    assert is_default_short_caption("", "tdduy", "young man") is True
+    assert is_default_short_caption("tdduy, young man", "tdduy", "young man") is True
+    assert is_default_short_caption("tdduy, young man, full shot, front view", "tdduy", "young man") is True
+    assert is_default_short_caption("tdduy, young man, closeup shot, three quarter view", "tdduy", "young man") is True
+    assert is_default_short_caption("tdduy, young man, wearing a black jacket outdoors", "tdduy", "young man") is False
+
+    settings = Settings(
+        db_path=tmp_path / "studio.db",
+        runpod_api_key="rp_key",
+        hf_token="hf_test_tok",
+        gemini_api_key="",
+    )
+    init_db(settings.db_path)
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        client = TestClient(app)
+        ds_id = client.post(
+            "/api/datasets",
+            json={"name": "Duy", "trigger_word": "tdduy", "subject_class": "young man"},
+        ).json()["id"]
+        up = client.post(
+            f"/api/datasets/{ds_id}/upload",
+            files=[
+                ("files", ("default.png", TINY_PNG, "image/png")),
+                ("files", ("edited.png", TINY_PNG, "image/png")),
+                ("files", ("unsel.png", TINY_PNG, "image/png")),
+            ],
+            data={
+                "metadata_json": json.dumps(
+                    [
+                        {"is_selected": True, "shot_type": "full", "angle_tag": "front"},
+                        {"is_selected": True, "caption": "tdduy, young man, wearing a black linen shirt at a cafe"},
+                        {"is_selected": False, "shot_type": "closeup", "angle_tag": "front"},
+                    ]
+                )
+            },
+        )
+        assert up.status_code == 200
+        imgs = up.json()
+        # Only selected default-short image counts (1 of 2 selected)
+        ds_info = get_dataset(settings.db_path, ds_id)
+        assert ds_info is not None
+        assert ds_info["selected_count"] == 2
+        assert ds_info["uncaptioned_selected_count"] == 1
+        assert client.get(f"/api/datasets/{ds_id}").json()["dataset"]["uncaptioned_selected_count"] == 1
+
+        called = 0
+
+        def vlm_handler(req: httpx.Request) -> httpx.Response:
+            nonlocal called
+            called += 1
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "wearing a crisp white t-shirt outdoors, daylight"}}]},
+            )
+
+        res = start_dataset_auto_caption(
+            settings,
+            ds_id,
+            only_selected=True,
+            only_default_captions=True,
+            transport=httpx.MockTransport(vlm_handler),
+            sync_for_test=True,
+        )
+        assert res["status"] == "done"
+        assert res["total"] == 1
+        assert res["completed"] == 1
+        assert called == 1
+
+        detail = client.get(f"/api/datasets/{ds_id}").json()
+        assert detail["dataset"]["uncaptioned_selected_count"] == 0
+        by_id = {im["id"]: im for im in detail["images"]}
+        assert "white t-shirt" in by_id[imgs[0]["id"]]["caption"]
+        assert by_id[imgs[1]["id"]]["caption"] == "tdduy, young man, wearing a black linen shirt at a cafe"
+
+        # Calling again when none need captioning returns done with total=0 cleanly
+        res2 = start_dataset_auto_caption(
+            settings,
+            ds_id,
+            only_selected=True,
+            only_default_captions=True,
+            transport=httpx.MockTransport(vlm_handler),
+            sync_for_test=True,
+        )
+        assert res2["status"] == "done"
+        assert res2["total"] == 0
+        assert called == 1
+    finally:
+        app.dependency_overrides.clear()

@@ -392,6 +392,7 @@ def api_auto_caption_dataset(
             settings,
             dataset_id,
             only_selected=body.only_selected,
+            only_default_captions=body.only_default_captions,
             image_ids=body.image_ids,
         )
     except KeyError as exc:

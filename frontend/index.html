@@ -2283,6 +2283,11 @@
             </div>
           </details>
 
+          <label id="tr-autocap-wrap" style="display:none;align-items:flex-start;gap:8px;font-size:12px;color:var(--muted);margin:2px 0 10px;cursor:pointer;line-height:1.4;">
+            <input id="tr-autocap-chk" type="checkbox" checked style="width:auto;margin-top:2px;accent-color:var(--accent);" />
+            <span id="tr-autocap-label">Tự tạo caption chi tiết trước khi train</span>
+          </label>
+
           <button id="btn-tr-start" class="btn-primary btn-block" onclick="startOrStopTrain()">Bắt đầu Train</button>
         </div>
 
@@ -2821,6 +2826,7 @@
       activePodId: null,
       activePodStage: null,
       lastMultiPodSyncTs: 0,
+      preTrainCaptionDatasetId: null,
       pendingAutoGen: null,
       pendingRegen: null,
       regenJob: null,
@@ -6203,10 +6209,27 @@
       ).join("");
       if (prev && state.datasets.some((d) => d.id === prev)) sel.value = prev;
       if (!$("tr-lora-name").value.trim()) onTrainDatasetChange(false);
+      syncTrainAutoCaptionOpt();
+    }
+
+    function syncTrainAutoCaptionOpt() {
+      const wrap = $("tr-autocap-wrap");
+      const lbl = $("tr-autocap-label");
+      if (!wrap || !lbl) return;
+      const mode = document.querySelector('input[name="tr-mode"]:checked')?.value || "character";
+      const ds = state.datasets.find((d) => d.id === $("tr-dataset")?.value);
+      const n = Number(ds?.uncaptioned_selected_count || 0);
+      if (mode !== "style" && n > 0) {
+        wrap.style.display = "flex";
+        lbl.textContent = `Tự tạo caption chi tiết (${n} ảnh) trước khi train`;
+      } else {
+        wrap.style.display = "none";
+      }
     }
 
     function onTrainDatasetChange(forceName = true) {
       const ds = state.datasets.find((d) => d.id === $("tr-dataset").value);
+      syncTrainAutoCaptionOpt();
       if (!ds) return;
       if (forceName || !$("tr-lora-name").value.trim()) {
         const clean = String(ds.trigger_word || ds.name || "lora")
@@ -6230,6 +6253,7 @@
         $("tr-lr").value = "0.00014";
         $("tr-rank").value = "32";
       }
+      syncTrainAutoCaptionOpt();
     }
 
     function formatTrainJobOption(j) {
@@ -6531,6 +6555,16 @@
     }
 
     async function startOrStopTrain() {
+      if (state.preTrainCaptionDatasetId) {
+        const capDsId = state.preTrainCaptionDatasetId;
+        state.preTrainCaptionDatasetId = null;
+        try {
+          await api(`/api/datasets/${encodeURIComponent(capDsId)}/auto-caption/cancel`, { method: "POST" });
+        } catch {}
+        renderTrainView();
+        showToast("Đã huỷ tạo caption trước khi train.");
+        return;
+      }
       const job = state.currentTrainJob;
       if (job && ["uploading", "running"].includes(job.status)) {
         if (!confirm("Dừng phiên train đang chạy?")) return;
@@ -6555,11 +6589,73 @@
       const ds = state.datasets.find((d) => d.id === datasetId);
       if (ds && ds.selected_count <= 0) return showToast("Dataset chưa có ảnh nào được chọn (tick ✓).", true);
 
+      const modeVal = document.querySelector('input[name="tr-mode"]:checked')?.value || "character";
+      const uncapCount = Number(ds?.uncaptioned_selected_count || 0);
+      if (modeVal !== "style" && uncapCount > 0 && $("tr-autocap-chk")?.checked) {
+        const progBar = $("tr-prog-bar");
+        const progLbl = $("tr-prog-label");
+        const progStats = $("tr-prog-stats");
+        const progFill = $("tr-prog-fill");
+        const startBtn = $("btn-tr-start");
+        state.preTrainCaptionDatasetId = datasetId;
+        if (progBar) progBar.style.display = "block";
+        if (progLbl) progLbl.textContent = `Đang tạo caption chi tiết (0/${uncapCount})...`;
+        if (progStats) progStats.textContent = `0%`;
+        if (progFill) progFill.style.width = `0%`;
+        if (startBtn) { startBtn.textContent = "Hủy tạo caption"; startBtn.className = "btn-danger-ghost btn-block"; }
+        try {
+          let capJob = await api(`/api/datasets/${encodeURIComponent(datasetId)}/auto-caption`, {
+            method: "POST",
+            body: JSON.stringify({ only_selected: true, only_default_captions: true }),
+          });
+          while (state.preTrainCaptionDatasetId === datasetId && capJob && ["running", "cancelling"].includes(capJob.status)) {
+            const total = Number(capJob.total || uncapCount || 1);
+            const done = Number(capJob.completed || 0) + Number(capJob.failed || 0);
+            const pct = Math.min(100, Math.round((done / Math.max(1, total)) * 100));
+            if (progLbl) progLbl.textContent = `Đang tạo caption chi tiết (${done}/${total})...`;
+            if (progStats) progStats.textContent = `${pct}%`;
+            if (progFill) progFill.style.width = `${pct}%`;
+            await new Promise((r) => setTimeout(r, 1200));
+            if (state.preTrainCaptionDatasetId !== datasetId) break;
+            const stRes = await api(`/api/datasets/${encodeURIComponent(datasetId)}/auto-caption/status`);
+            capJob = stRes?.job || null;
+          }
+          if (state.preTrainCaptionDatasetId !== datasetId || capJob?.status === "cancelled") {
+            state.preTrainCaptionDatasetId = null;
+            await loadDatasets();
+            syncTrainAutoCaptionOpt();
+            renderTrainView();
+            return;
+          }
+          if (capJob && Number(capJob.failed || 0) > 0) {
+            showToast(`Tạo caption xong (${capJob.completed || 0}/${capJob.total || uncapCount}), giữ mặc định ${capJob.failed} ảnh lỗi.`);
+          } else if (capJob?.status === "error") {
+            showToast(`Không tạo được caption chi tiết — giữ caption mặc định và tiếp tục train.`, true);
+          }
+        } catch (e) {
+          if (state.preTrainCaptionDatasetId !== datasetId) {
+            renderTrainView();
+            return;
+          }
+          showToast(`Bỏ qua tự tạo caption (${e.message}) — tiếp tục train.`, true);
+        } finally {
+          if (state.preTrainCaptionDatasetId === datasetId) {
+            state.preTrainCaptionDatasetId = null;
+          }
+        }
+        try { await loadDatasets(); } catch {}
+        syncTrainAutoCaptionOpt();
+        if (state.currentDatasetId === datasetId) {
+          try { await openDataset(datasetId); } catch {}
+        }
+        renderTrainView();
+      }
+
       const payload = {
         dataset_id: datasetId,
         lora_name: loraName,
         base_model_id: $("tr-base-model").value,
-        mode: document.querySelector('input[name="tr-mode"]:checked')?.value || "character",
+        mode: modeVal,
         steps: Number($("tr-steps").value || 1500),
         save_every: Number($("tr-every").value || 250),
         sample_every: Number($("tr-every").value || 250),
