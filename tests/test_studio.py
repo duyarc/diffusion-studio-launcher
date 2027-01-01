@@ -409,7 +409,7 @@ def test_studio_hires_preserves_loras_and_creates_new_image(tmp_path: Path) -> N
         app.dependency_overrides.clear()
 
 
-def test_two_char_helpers_and_pipeline_and_pro4500_default(tmp_path: Path, monkeypatch) -> None:
+def test_two_char_helpers_and_pipeline_and_pro4000_default(tmp_path: Path, monkeypatch) -> None:
     import io
     import json
     from PIL import Image
@@ -422,17 +422,22 @@ def test_two_char_helpers_and_pipeline_and_pro4500_default(tmp_path: Path, monke
 
     tpl = get_pod_template(s.db_path, "tpl-studio-moss")
     assert tpl is not None
-    assert tpl["gpu_id"] == "NVIDIA RTX PRO 4500 Blackwell"
+    assert tpl["gpu_id"] == "NVIDIA RTX PRO 4000 Blackwell"
     assert tpl["cloud"] == "SECURE"
+    assert float(tpl["max_fallback_price_usd"]) <= 0.65
 
     # Helper tests: rewrite, crop, composite
     profiles = [
-        {"dataset_id": "duy-1", "trigger_word": "tdduy", "subject_class": "young man", "appearance_profile": "a young Vietnamese man with short black hair, lean build"},
-        {"dataset_id": "td-1", "trigger_word": "trieudang", "subject_class": "young woman", "appearance_profile": "a young Vietnamese woman with long dark brown hair, slender build"},
+        {"dataset_id": "duy-1", "trigger_word": "tdduy", "subject_class": "young man", "appearance_profile": "a young Asian man with short black hair, lean build"},
+        {"dataset_id": "td-1", "trigger_word": "trieudang", "subject_class": "young woman", "appearance_profile": "a young Asian woman with long dark brown hair, slender build"},
     ]
-    rewritten = ss._rewrite_pass1_two_char_prompt("a young man tdduy and young woman trieudang at a cafe", profiles)
+    rewritten = ss._rewrite_pass1_two_char_prompt("a young man tdduy and a beautiful young woman trieudang at a cafe", profiles)
     assert "tdduy" not in rewritten and "trieudang" not in rewritten
     assert "short black hair" in rewritten and "long dark brown hair" in rewritten
+    assert rewritten.startswith("A young Asian man")
+    assert "a a " not in rewritten.lower()
+    assert "A beautiful Young" not in rewritten
+    assert "a beautiful young Asian woman" in rewritten
 
     base_im = Image.new("RGB", (1152, 896), (120, 130, 140))
     crop, box = ss._crop_face_region(base_im, [200, 150, 360, 330], target_size=768)
@@ -443,6 +448,24 @@ def test_two_char_helpers_and_pipeline_and_pro4500_default(tmp_path: Path, monke
     # Center of face region changed, far corner untouched
     assert comp.getpixel((280, 220)) != (120, 130, 140)
     assert comp.getpixel((1140, 880)) == (120, 130, 140)
+
+    # Close faces: neighbor face core pixels MUST stay untouched
+    neighbor_bbox = [350.0, 155.0, 490.0, 335.0]
+    tight_crop, tight_box = ss._crop_face_region(
+        base_im, [200, 150, 360, 330], target_size=768, other_bboxes=[neighbor_bbox]
+    )
+    assert (tight_box[2] - tight_box[0]) < (box[2] - box[0])
+    comp_guarded = ss._composite_face_crop(
+        base_im,
+        redrawn,
+        tight_box,
+        face_bbox=[200.0, 150.0, 360.0, 330.0],
+        exclude_bboxes=[neighbor_bbox],
+    )
+    # Target face center updated, neighbor face core completely protected
+    assert comp_guarded.getpixel((260, 230)) != (120, 130, 140)
+    assert comp_guarded.getpixel((420, 245)) == (120, 130, 140)
+    assert comp_guarded.getpixel((460, 200)) == (120, 130, 140)
 
     # Full 1.B generation pipeline: Pass 1 (0 LoRA) -> Pass 2 (2 single-LoRA redraws)
     now = utc_now_iso()
@@ -550,12 +573,14 @@ def test_two_char_helpers_and_pipeline_and_pro4500_default(tmp_path: Path, monke
     assert "10" not in submitted_wfs[0]
     p1_text = submitted_wfs[0]["4"]["inputs"]["text"]  # type: ignore[index]
     assert "tdduy" not in p1_text and "short black hair" in p1_text and "long dark hair" in p1_text
-    # Pass 2a & 2b: strictly 1 LoRA per face at 768x768
+    # Pass 2a & 2b: strictly 1 LoRA per face at 768x768, denoise 0.65
     assert submitted_wfs[1]["10"]["inputs"]["lora_name"] == "tdduy_step1472.safetensors"  # type: ignore[index]
     assert "11" not in submitted_wfs[1]
     assert submitted_wfs[1]["21"]["inputs"]["width"] == 768  # type: ignore[index]
+    assert submitted_wfs[1]["7"]["inputs"]["denoise"] == 0.65  # type: ignore[index]
     assert submitted_wfs[2]["10"]["inputs"]["lora_name"] == "trieudang_moss_step1260.safetensors"  # type: ignore[index]
     assert "11" not in submitted_wfs[2]
+    assert submitted_wfs[2]["7"]["inputs"]["denoise"] == 0.65  # type: ignore[index]
 
     created_id = job["created_images"][0]["id"]
 
@@ -578,7 +603,6 @@ def test_two_char_helpers_and_pipeline_and_pro4500_default(tmp_path: Path, monke
             targets=[
                 FaceRedrawTarget(face_index=0, bbox=[180.0, 140.0, 340.0, 320.0], lora_id=l1["id"], strength=1.15)
             ],
-            denoise=0.55,
             crop_size=768,
             pod_id="pod_2c",
         ),
@@ -588,4 +612,117 @@ def test_two_char_helpers_and_pipeline_and_pro4500_default(tmp_path: Path, monke
     assert rj["status"] == "done"
     assert len(submitted_wfs) == 1
     assert submitted_wfs[0]["10"]["inputs"]["lora_name"] == "tdduy_step1472.safetensors"  # type: ignore[index]
+    assert submitted_wfs[0]["7"]["inputs"]["denoise"] == 0.65  # type: ignore[index]
     assert len(list_all_studio_images(s)) == 2
+
+
+def test_multi_character_studio_likeness_matches_each_face(tmp_path: Path, monkeypatch) -> None:
+    import numpy as np
+    from backend.db import create_dataset, create_lora, create_studio_image, create_train_job
+    from backend.services import face_likeness as fl
+    from backend.services.studio_service import studio_images_dir
+
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+
+    create_dataset(s.db_path, {"id": "ds-duy", "name": "Duy", "trigger_word": "tdduy", "subject_class": "young man"})
+    create_dataset(s.db_path, {"id": "ds-td", "name": "trieudang", "trigger_word": "trieudang", "subject_class": "young woman"})
+    l1 = create_lora(s.db_path, {"name": "tdduy (step 1472)", "base_model": "MOSS Image", "source": "hf_private", "filename": "tdduy_step1472.safetensors", "trigger_words": ["tdduy"]})
+    l2 = create_lora(s.db_path, {"name": "trieudang_moss (step 1260)", "base_model": "MOSS Image", "source": "hf_private", "filename": "trieudang_moss_step1260.safetensors", "trigger_words": ["trieudang"]})
+    now = utc_now_iso()
+    create_train_job(
+        s.db_path,
+        {
+            "id": "tr_duy",
+            "dataset_id": "ds-duy",
+            "dataset_name": "Duy",
+            "trigger_word": "tdduy",
+            "lora_name": "tdduy",
+            "base_model_id": "moss",
+            "mode": "character",
+            "steps": 1500,
+            "save_every": 100,
+            "sample_every": 100,
+            "lr": 1e-4,
+            "lora_rank": 16,
+            "resolution": 1024,
+            "quantize_type": "int8",
+            "status": "completed",
+            "saved_lora_id": l1["id"],
+            "created_at": now,
+            "updated_at": now,
+        },
+    )
+    create_train_job(
+        s.db_path,
+        {
+            "id": "tr_td",
+            "dataset_id": "ds-td",
+            "dataset_name": "trieudang",
+            "trigger_word": "trieudang",
+            "lora_name": "trieudang_moss",
+            "base_model_id": "moss",
+            "mode": "character",
+            "steps": 1500,
+            "save_every": 100,
+            "sample_every": 100,
+            "lr": 1e-4,
+            "lora_rank": 16,
+            "resolution": 1024,
+            "quantize_type": "int8",
+            "status": "completed",
+            "saved_lora_id": l2["id"],
+            "created_at": now,
+            "updated_at": now,
+        },
+    )
+
+    img_dir = studio_images_dir(s.db_path)
+    (img_dir / "pair.png").write_bytes(b"\x89PNG\r\n\x1a\npair")
+    im = create_studio_image(
+        s.db_path,
+        {
+            "filename": "pair.png",
+            "mode": "create",
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "prompt": "tdduy and trieudang",
+            "loras": [
+                {"id": l1["id"], "name": l1["name"], "filename": l1["filename"], "strength": 1.15},
+                {"id": l2["id"], "name": l2["name"], "filename": l2["filename"], "strength": 1.2},
+            ],
+            "width": 1152,
+            "height": 896,
+            "steps": 30,
+            "cfg": 4.0,
+            "seed": 1,
+        },
+    )
+
+    # Face 0 (left) matches trieudang, Face 1 (right) matches Duy (swapped order vs LoRAs!)
+    vec_td = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    vec_duy = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+    fake_face_td = np.array([0.8, 0.6, 0.0], dtype=np.float32)
+    fake_face_duy = np.array([0.6, 0.8, 0.0], dtype=np.float32)
+
+    monkeypatch.setattr(
+        fl,
+        "get_dataset_anchors",
+        lambda db_path, ds_id: ([vec_duy], 0.64, ["d.png"]) if ds_id == "ds-duy" else ([vec_td], 0.55, ["t.png"]),
+    )
+    monkeypatch.setattr(
+        fl,
+        "_get_all_face_embeddings",
+        lambda db_path, fpath: [fake_face_td, fake_face_duy],
+    )
+
+    res = fl.score_studio_images_likeness(s.db_path, [im])
+    entry = res["scores"][str(im["id"])]
+    assert len(entry["characters"]) == 2
+    by_ds = {c["dataset_id"]: c for c in entry["characters"]}
+    assert by_ds["ds-duy"]["face_index"] == 1
+    assert by_ds["ds-td"]["face_index"] == 0
+    assert by_ds["ds-duy"]["score"] == 0.8
+    assert by_ds["ds-td"]["score"] == 0.8
+    assert entry["score"] == 0.8
+    assert entry["dataset_name"] == "Duy + trieudang"

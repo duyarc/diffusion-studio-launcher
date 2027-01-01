@@ -675,14 +675,75 @@ def score_train_job_likeness(
     }
 
 
-def resolve_studio_image_dataset(
+_MULTI_FACE_CACHE: dict[tuple[str, int], list[np.ndarray]] = {}
+_MULTI_FACE_LOCK = threading.Lock()
+
+
+def _get_all_face_embeddings(
+    db_path: Path,
+    image_path: Path,
+    *,
+    max_faces: int = 6,
+) -> list[np.ndarray]:
+    """Detect all faces sorted left-to-right and return cached mirror-averaged AdaFace embeddings."""
+    if not image_path.exists() or not image_path.is_file():
+        return []
+    key = (str(image_path.resolve()), image_path.stat().st_mtime_ns)
+    with _MULTI_FACE_LOCK:
+        cached = _MULTI_FACE_CACHE.get(key)
+        if cached is not None:
+            return cached
+
+    scorer = _get_scorer(db_path)
+    scorer._ensure_loaded()
+    order = _EMBED_CHANNEL_ORDER.lower()
+    with Image.open(image_path) as im:
+        rgb = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
+    h, w = rgb.shape[:2]
+    raw = scorer._detect_all_raw(rgb)
+    raw_filtered = [
+        (
+            np.array(
+                [
+                    max(0.0, min(w, float(b[0]))),
+                    max(0.0, min(h, float(b[1]))),
+                    max(0.0, min(w, float(b[2]))),
+                    max(0.0, min(h, float(b[3]))),
+                ],
+                dtype=np.float64,
+            ),
+            kps,
+        )
+        for b, kps, _s in raw
+        if min(float(b[2] - b[0]), float(b[3] - b[1])) >= 24.0
+    ]
+    raw_filtered.sort(key=lambda item: (item[0][0] + item[0][2]) * 0.5)
+    raw_filtered = raw_filtered[: max(1, int(max_faces))]
+
+    embs: list[np.ndarray] = []
+    for _bbox, kps in raw_filtered:
+        aligned = _align_face_112(rgb, kps)
+        v1 = scorer._embed_crop(aligned, order)
+        v2 = scorer._embed_crop(np.ascontiguousarray(aligned[:, ::-1, :]), order)
+        embs.append(_l2_normalize(v1 + v2))
+
+    with _MULTI_FACE_LOCK:
+        if len(_MULTI_FACE_CACHE) >= 256:
+            _MULTI_FACE_CACHE.clear()
+        _MULTI_FACE_CACHE[key] = embs
+    return embs
+
+
+def resolve_studio_image_datasets(
     studio_img: dict[str, Any],
     train_jobs: list[dict[str, Any]],
-) -> tuple[str, str] | None:
-    """Resolve the originating character dataset for a generated Studio image via its LoRAs."""
+) -> list[tuple[str, str]]:
+    """Resolve all unique originating character datasets for a generated Studio image via its LoRAs."""
     loras = studio_img.get("loras") or []
     if not loras:
-        return None
+        return []
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
     for lora in loras:
         if not isinstance(lora, dict):
             continue
@@ -698,54 +759,148 @@ def resolve_studio_image_dataset(
             ds_name = str(j.get("dataset_name") or ds_id)
             run_name = str(j.get("lora_name") or "").strip().lower()
             saved_id = j.get("saved_lora_id")
+            matched = False
             if lora_id is not None and saved_id is not None and int(lora_id) == int(saved_id):
-                return ds_id, ds_name
-            if run_name:
-                if (
-                    lora_fname.startswith(f"{run_name}_")
-                    or lora_fname.startswith(f"{run_name}-")
-                    or lora_fname == f"{run_name}.safetensors"
-                    or lora_name.startswith(f"{run_name} (")
-                    or lora_name == run_name
-                ):
-                    return ds_id, ds_name
-    return None
+                matched = True
+            elif run_name and (
+                lora_fname.startswith(f"{run_name}_")
+                or lora_fname.startswith(f"{run_name}-")
+                or lora_fname == f"{run_name}.safetensors"
+                or lora_name.startswith(f"{run_name} (")
+                or lora_name == run_name
+            ):
+                matched = True
+            if matched:
+                if ds_id not in seen:
+                    seen.add(ds_id)
+                    out.append((ds_id, ds_name))
+                break
+    return out
+
+
+def resolve_studio_image_dataset(
+    studio_img: dict[str, Any],
+    train_jobs: list[dict[str, Any]],
+) -> tuple[str, str] | None:
+    """Resolve the originating character dataset for a generated Studio image via its LoRAs."""
+    resolved = resolve_studio_image_datasets(studio_img, train_jobs)
+    return resolved[0] if resolved else None
 
 
 def score_studio_images_likeness(
     db_path: Path,
     images: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Compute AdaFace likeness for Studio images created with a character LoRA."""
+    """Compute AdaFace likeness for Studio images created with one or more character LoRAs."""
+    import itertools
+
     scorer = _get_scorer(db_path)
     train_jobs = list_train_jobs(db_path, limit=100)
     anchor_cache: dict[str, tuple[list[np.ndarray], float | None]] = {}
     img_dir = db_path.parent / "studio" / "images"
     scores_out: dict[str, Any] = {}
 
-    for im in images:
-        resolved = resolve_studio_image_dataset(im, train_jobs)
-        if not resolved:
-            continue
-        ds_id, ds_name = resolved
+    def _get_cached_anchors(ds_id: str) -> tuple[list[np.ndarray], float | None]:
         if ds_id not in anchor_cache:
             embs, base, _ = get_dataset_anchors(db_path, ds_id)
             anchor_cache[ds_id] = (embs, base)
-        anchors, baseline = anchor_cache[ds_id]
-        if not anchors:
+        return anchor_cache[ds_id]
+
+    for im in images:
+        resolved_list = resolve_studio_image_datasets(im, train_jobs)
+        if not resolved_list:
             continue
         fname = str(im.get("filename") or "")
         fpath = img_dir / fname
         if not fpath.exists():
             continue
-        emb, _ = get_or_compute_embedding(db_path, fpath, f"st:{im['id']}:{fname}")
-        if emb is None:
+
+        slot_entries: list[tuple[str, str, list[np.ndarray], float | None]] = []
+        for ds_id, ds_name in resolved_list:
+            anchors, baseline = _get_cached_anchors(ds_id)
+            if anchors:
+                slot_entries.append((ds_id, ds_name, anchors, baseline))
+        if not slot_entries:
             continue
-        s = sum(_cosine(emb, a) for a in anchors) / len(anchors)
+
+        if len(slot_entries) == 1:
+            ds_id, ds_name, anchors, baseline = slot_entries[0]
+            emb, _ = get_or_compute_embedding(db_path, fpath, f"st:{im['id']}:{fname}")
+            if emb is None:
+                continue
+            s = sum(_cosine(emb, a) for a in anchors) / len(anchors)
+            scores_out[str(im["id"])] = {
+                "score": round(s, 4),
+                "baseline": round(baseline, 4) if baseline is not None else None,
+                "dataset_name": ds_name,
+            }
+            continue
+
+        face_embs = _get_all_face_embeddings(db_path, fpath)
+        if not face_embs:
+            continue
+
+        n_slots = len(slot_entries)
+        n_faces = len(face_embs)
+        sim_matrix: list[list[float]] = [
+            [
+                sum(_cosine(face_embs[f_idx], a) for a in slot_entries[s_idx][2]) / len(slot_entries[s_idx][2])
+                for f_idx in range(n_faces)
+            ]
+            for s_idx in range(n_slots)
+        ]
+
+        assign: dict[int, int] = {}
+        if n_slots <= n_faces and n_slots <= 4 and n_faces <= 6:
+            best_perm: tuple[int, ...] | None = None
+            best_tot = -1.0
+            for perm in itertools.permutations(range(n_faces), n_slots):
+                tot = sum(sim_matrix[s_idx][perm[s_idx]] for s_idx in range(n_slots))
+                if tot > best_tot:
+                    best_tot = tot
+                    best_perm = perm
+            if best_perm is not None:
+                for s_idx, f_idx in enumerate(best_perm):
+                    assign[s_idx] = f_idx
+        else:
+            pairs = sorted(
+                ((sim_matrix[s_idx][f_idx], s_idx, f_idx) for s_idx in range(n_slots) for f_idx in range(n_faces)),
+                reverse=True,
+            )
+            used_s: set[int] = set()
+            used_f: set[int] = set()
+            for _val, s_idx, f_idx in pairs:
+                if s_idx in used_s or f_idx in used_f:
+                    continue
+                assign[s_idx] = f_idx
+                used_s.add(s_idx)
+                used_f.add(f_idx)
+
+        characters: list[dict[str, Any]] = []
+        for s_idx, (ds_id, ds_name, _anchors, baseline) in enumerate(slot_entries):
+            if s_idx not in assign:
+                continue
+            f_idx = assign[s_idx]
+            characters.append(
+                {
+                    "dataset_id": ds_id,
+                    "dataset_name": ds_name,
+                    "score": round(sim_matrix[s_idx][f_idx], 4),
+                    "baseline": round(baseline, 4) if baseline is not None else None,
+                    "face_index": f_idx,
+                }
+            )
+        if not characters:
+            continue
+
+        avg_score = sum(c["score"] for c in characters) / len(characters)
+        valid_bases = [c["baseline"] for c in characters if c["baseline"] is not None]
+        avg_base = (sum(valid_bases) / len(valid_bases)) if valid_bases else None
         scores_out[str(im["id"])] = {
-            "score": round(s, 4),
-            "baseline": round(baseline, 4) if baseline is not None else None,
-            "dataset_name": ds_name,
+            "score": round(avg_score, 4),
+            "baseline": round(avg_base, 4) if avg_base is not None else None,
+            "dataset_name": " + ".join(c["dataset_name"] for c in characters),
+            "characters": characters,
         }
 
     return {

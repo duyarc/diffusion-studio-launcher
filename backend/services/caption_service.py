@@ -234,7 +234,11 @@ def caption_single_image(
 APPEARANCE_PROFILE_SYSTEM_PROMPT = (
     "Summarize ONLY persistent physical appearance of this person across the reference photos "
     "(gender, age range, ethnicity, hair length/color/style, face shape, skin tone, body build) "
-    "in ONE concise English phrase of 14-24 words. "
+    "in ONE concise English noun phrase of 14-24 words starting with a lowercase article "
+    "(e.g. 'a young Asian man in his twenties with fair skin, short black hair, oval face shape, and lean build'), "
+    "with no trailing period. "
+    "If a subject class hint is provided, stay strictly consistent with that age range and gender "
+    "(never describe someone as 'middle-aged' or 'older' if the hint says 'young'). "
     "Strictly EXCLUDE clothing, accessories, glasses if inconsistent, background, expression, and lighting. "
     "Output only the phrase."
 )
@@ -292,7 +296,9 @@ def extract_dataset_appearance_profile(
     for p in refs:
         mime, b64 = encode_image_b64(p)
         parts_in.append({"inline_data": {"mime_type": mime, "data": b64}})
-    parts_in.append({"text": "Describe the persistent physical appearance of the person in these photos."})
+    subj = str(ds.get("subject_class") or "").strip()
+    hint = f" Subject class hint: '{subj}' (stay strictly consistent with this age range and gender)." if subj else ""
+    parts_in.append({"text": f"Describe the persistent physical appearance of the person in these photos.{hint}"})
 
     gem_headers = {
         "x-goog-api-key": gem_key,

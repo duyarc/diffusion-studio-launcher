@@ -214,13 +214,13 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "role": "studio",
         "preset_id": "moss-image-sft-int8",
         "lora_ids": [],
-        "gpu_id": "NVIDIA RTX PRO 4500 Blackwell",
+        "gpu_id": "NVIDIA RTX PRO 4000 Blackwell",
         "cloud": "SECURE",
         "disk_gb": 45,
         "auto_stop_minutes": 120,
         "idle_terminate_minutes": 8,
         "auto_fallback": True,
-        "max_fallback_price_usd": 0.75,
+        "max_fallback_price_usd": 0.65,
         "mirror_to_hf_private": True,
         "include_krita": False,
         "image_override": None,
@@ -644,9 +644,10 @@ def init_db(db_path: Path) -> None:
         conn.execute(
             """
             UPDATE pod_templates
-            SET gpu_id = 'NVIDIA RTX PRO 4500 Blackwell'
+            SET gpu_id = 'NVIDIA RTX PRO 4000 Blackwell',
+                max_fallback_price_usd = CASE WHEN max_fallback_price_usd > 0.65 THEN 0.65 ELSE max_fallback_price_usd END
             WHERE id = 'tpl-studio-moss' AND is_builtin = 1
-              AND gpu_id = 'NVIDIA RTX A5000'
+              AND gpu_id IN ('NVIDIA RTX A5000', 'NVIDIA RTX PRO 4500 Blackwell')
             """
         )
         now = utc_now_iso()

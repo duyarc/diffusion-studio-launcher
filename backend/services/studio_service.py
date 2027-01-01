@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import httpx
-from PIL import Image, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 from backend.config import Settings
 from backend.db import (
@@ -384,12 +384,13 @@ def start_studio_generation(
                                         models=models,
                                         steps=use_steps,
                                         cfg=use_cfg,
-                                        denoise=0.55,
+                                        denoise=0.65,
                                         crop_size=768,
                                         seed=use_seed,
                                         use_lora_bypass=use_lora_bypass,
                                         use_slg=use_slg,
                                         status_cb=_set_p2_label,
+                                        all_scene_bboxes=[f["bbox"] for f in faces],
                                     )
                                     out_path.write_bytes(png_bytes)
                         is_nsfw, nsfw_score = _detect_nsfw_safe(settings.db_path, out_path)
@@ -723,6 +724,34 @@ def _resolve_lora_character_profile(
     }
 
 
+_PROPER_DEMONYMS = (
+    "Southeast Asian",
+    "East Asian",
+    "Vietnamese",
+    "Asian",
+    "European",
+    "African",
+    "Korean",
+    "Japanese",
+    "Chinese",
+)
+
+
+def _format_desc_for_position(desc: str, prefix: str, start_idx: int) -> str:
+    d = desc.strip().rstrip(".")
+    if not d:
+        return ""
+    if re.search(r"\b(?:a|an)\s+(?:[a-z]+\s+){0,2}$", prefix, re.IGNORECASE):
+        d = re.sub(r"^(?:a|an)\s+", "", d, flags=re.IGNORECASE)
+    is_sent_start = start_idx == 0 or prefix.rstrip().endswith((".", "!", "?"))
+    if is_sent_start:
+        return d[0].upper() + d[1:]
+    for dem in _PROPER_DEMONYMS:
+        if d.startswith(dem):
+            return d
+    return d[0].lower() + d[1:]
+
+
 def _rewrite_pass1_two_char_prompt(prompt: str, profiles: list[dict[str, str]]) -> str:
     """Deterministically replace character trigger words with SFW physical descriptions for Pass 1."""
     out = str(prompt or "").strip()
@@ -732,7 +761,7 @@ def _rewrite_pass1_two_char_prompt(prompt: str, profiles: list[dict[str, str]]) 
     fallback_descs: list[str] = []
     for p in profiles:
         tw = str(p.get("trigger_word") or "").strip()
-        desc = str(p.get("appearance_profile") or p.get("subject_class") or "").strip()
+        desc = str(p.get("appearance_profile") or p.get("subject_class") or "").strip().rstrip(".")
         if not desc:
             continue
         fallback_descs.append(desc)
@@ -743,11 +772,29 @@ def _rewrite_pass1_two_char_prompt(prompt: str, profiles: list[dict[str, str]]) 
             re.IGNORECASE,
         )
         if pat_full.search(out):
-            out = pat_full.sub(desc, out, count=1)
+            def _sub(match: re.Match[str], _desc: str = desc) -> str:
+                return _format_desc_for_position(_desc, match.string[: match.start()], match.start())
+
+            out = pat_full.sub(_sub, out, count=1)
             replaced_any = True
     if not replaced_any and fallback_descs:
         out = f"Two people: {' and '.join(fallback_descs)}. {out}"
     return re.sub(r"\s{2,}", " ", out).strip()
+
+
+def _bbox_iou(a: list[float], b: list[float]) -> float:
+    ax1, ay1, ax2, ay2 = [float(v) for v in a]
+    bx1, by1, bx2, by2 = [float(v) for v in b]
+    ix1 = max(ax1, bx1)
+    iy1 = max(ay1, by1)
+    ix2 = min(ax2, bx2)
+    iy2 = min(ay2, by2)
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(1.0, (ax2 - ax1) * (ay2 - ay1))
+    area_b = max(1.0, (bx2 - bx1) * (by2 - by1))
+    return inter / (area_a + area_b - inter)
 
 
 def _crop_face_region(
@@ -755,6 +802,7 @@ def _crop_face_region(
     bbox: list[float],
     target_size: int = 768,
     pad_scale: float = 2.35,
+    other_bboxes: list[list[float]] | None = None,
 ) -> tuple[Image.Image, tuple[int, int, int, int]]:
     """Crop a square head+hair+neck region around bbox and resize to target_size (multiple of 16)."""
     w, h = img.size
@@ -763,7 +811,19 @@ def _crop_face_region(
     bh = max(16.0, y2 - y1)
     cx = (x1 + x2) * 0.5
     cy = (y1 + y2) * 0.5 - 0.12 * bh
-    side = max(bw, bh) * float(pad_scale)
+    base_side = max(bw, bh) * float(pad_scale)
+    side = base_side
+    if other_bboxes:
+        min_dist = float("inf")
+        for ob in other_bboxes:
+            ox1, oy1, ox2, oy2 = [float(v) for v in ob]
+            ocx = (ox1 + ox2) * 0.5
+            ocy = (oy1 + oy2) * 0.5
+            dist = ((cx - ocx) ** 2 + (cy - ocy) ** 2) ** 0.5
+            if dist < min_dist:
+                min_dist = dist
+        if min_dist < base_side * 0.9:
+            side = min(base_side, max(max(bw, bh) * 1.55, min_dist * 1.85))
     side = min(side, float(min(w, h)))
     half = side * 0.5
     left = cx - half
@@ -789,19 +849,74 @@ def _composite_face_crop(
     base_img: Image.Image,
     redrawn_crop: Image.Image,
     crop_box: tuple[int, int, int, int],
+    face_bbox: list[float] | None = None,
+    exclude_bboxes: list[list[float]] | None = None,
 ) -> Image.Image:
-    """Blend redrawn_crop smoothly back onto base_img using an elliptical Gaussian-feathered mask."""
+    """Blend redrawn_crop smoothly back onto base_img using a tight head mask that protects other faces."""
     ix1, iy1, ix2, iy2 = crop_box
     cw = max(1, ix2 - ix1)
     ch = max(1, iy2 - iy1)
     patch = redrawn_crop.convert("RGB").resize((cw, ch), Image.Resampling.LANCZOS)
     mask = Image.new("L", (cw, ch), 0)
     draw = ImageDraw.Draw(mask)
-    mx = int(cw * 0.12)
-    my = int(ch * 0.12)
-    draw.ellipse((mx, my, max(mx + 1, cw - mx), max(my + 1, ch - my)), fill=255)
-    blur_r = max(8, int(min(cw, ch) * 0.08))
+    if face_bbox is not None:
+        fx1, fy1, fx2, fy2 = [float(v) for v in face_bbox]
+        fbw = max(16.0, fx2 - fx1)
+        fbh = max(16.0, fy2 - fy1)
+        ex1 = max(int(cw * 0.06), int(round((fx1 - ix1) - 0.38 * fbw)))
+        ex2 = min(int(cw * 0.94), int(round((fx2 - ix1) + 0.38 * fbw)))
+        ey1 = max(int(ch * 0.06), int(round((fy1 - iy1) - 0.55 * fbh)))
+        ey2 = min(int(ch * 0.94), int(round((fy2 - iy1) + 0.25 * fbh)))
+        if ex2 <= ex1:
+            ex1, ex2 = int(cw * 0.12), max(int(cw * 0.12) + 1, int(cw * 0.88))
+        if ey2 <= ey1:
+            ey1, ey2 = int(ch * 0.12), max(int(ch * 0.12) + 1, int(ch * 0.88))
+        draw.ellipse((ex1, ey1, ex2, ey2), fill=255)
+    else:
+        mx = int(cw * 0.12)
+        my = int(ch * 0.12)
+        draw.ellipse((mx, my, max(mx + 1, cw - mx), max(my + 1, ch - my)), fill=255)
+
+    if exclude_bboxes:
+        for ob in exclude_bboxes:
+            ox1, oy1, ox2, oy2 = [float(v) for v in ob]
+            obw = max(1.0, ox2 - ox1)
+            obh = max(1.0, oy2 - oy1)
+            lx1 = int(round((ox1 - ix1) - 0.12 * obw))
+            ly1 = int(round((oy1 - iy1) - 0.15 * obh))
+            lx2 = int(round((ox2 - ix1) + 0.12 * obw))
+            ly2 = int(round((oy2 - iy1) + 0.15 * obh))
+            if lx2 > lx1 and ly2 > ly1:
+                draw.ellipse((lx1, ly1, lx2, ly2), fill=0)
+
+    blur_r = max(6, int(min(cw, ch) * 0.05))
     mask = mask.filter(ImageFilter.GaussianBlur(radius=blur_r))
+
+    if exclude_bboxes:
+        guard = Image.new("L", (cw, ch), 255)
+        gdraw = ImageDraw.Draw(guard)
+        for ob in exclude_bboxes:
+            ox1, oy1, ox2, oy2 = [float(v) for v in ob]
+            lx1 = int(round(ox1 - ix1))
+            ly1 = int(round(oy1 - iy1))
+            lx2 = int(round(ox2 - ix1))
+            ly2 = int(round(oy2 - iy1))
+            if lx2 > lx1 and ly2 > ly1:
+                gdraw.rectangle((lx1, ly1, lx2, ly2), fill=0)
+        guard = guard.filter(ImageFilter.GaussianBlur(radius=2))
+        gdraw_hard = ImageDraw.Draw(guard)
+        for ob in exclude_bboxes:
+            ox1, oy1, ox2, oy2 = [float(v) for v in ob]
+            obw = max(1.0, ox2 - ox1)
+            obh = max(1.0, oy2 - oy1)
+            hx1 = int(round((ox1 - ix1) + 0.05 * obw))
+            hy1 = int(round((oy1 - iy1) + 0.05 * obh))
+            hx2 = int(round((ox2 - ix1) - 0.05 * obw))
+            hy2 = int(round((oy2 - iy1) - 0.05 * obh))
+            if hx2 > hx1 and hy2 > hy1:
+                gdraw_hard.rectangle((hx1, hy1, hx2, hy2), fill=0)
+        mask = ImageChops.multiply(mask, guard)
+
     out = base_img.copy()
     out.paste(patch, (ix1, iy1), mask)
     return out
@@ -821,15 +936,24 @@ def _run_face_redraw_passes(
     use_lora_bypass: bool,
     use_slg: bool,
     status_cb: Callable[[str], None] | None = None,
+    all_scene_bboxes: list[list[float]] | None = None,
 ) -> bytes:
-    """Run sequential single-LoRA img2img redraws for each target face and composite smoothly."""
-    working = base_img.convert("RGB")
+    """Run sequential single-LoRA img2img redraws from a clean base image and composite without overlap."""
+    source_clean = base_img.convert("RGB")
+    working = source_clean.copy()
+    scene_boxes = list(all_scene_bboxes) if all_scene_bboxes else [b for b, _, _ in targets_with_profiles]
     total = len(targets_with_profiles)
     for i, (bbox, lora_item, profile) in enumerate(targets_with_profiles):
         if status_cb:
             name_lbl = lora_item.get("name") or profile.get("trigger_word") or f"#{i + 1}"
             status_cb(f"Pass 2 · Vẽ mặt {i + 1}/{total} ({name_lbl})...")
-        crop_pil, crop_box = _crop_face_region(working, bbox, target_size=crop_size)
+        other_bboxes = [ob for ob in scene_boxes if _bbox_iou(ob, bbox) < 0.5]
+        crop_pil, crop_box = _crop_face_region(
+            source_clean,
+            bbox,
+            target_size=crop_size,
+            other_bboxes=other_bboxes,
+        )
         buf = io.BytesIO()
         crop_pil.save(buf, format="PNG")
         up_name = client.upload_image(
@@ -840,7 +964,7 @@ def _run_face_redraw_passes(
         p_parts = [
             str(profile.get("trigger_word") or "").strip(),
             str(profile.get("subject_class") or "").strip(),
-            str(profile.get("appearance_profile") or "").strip(),
+            str(profile.get("appearance_profile") or "").strip().rstrip("."),
             "natural skin texture, matching scene lighting, sharp focus on eyes, photorealistic",
         ]
         face_prompt = ", ".join(p for p in p_parts if p)
@@ -864,7 +988,13 @@ def _run_face_redraw_passes(
         )
         out_bytes = client.queue_and_fetch_image(wf)
         with Image.open(io.BytesIO(out_bytes)) as redrawn_pil:
-            working = _composite_face_crop(working, redrawn_pil, crop_box)
+            working = _composite_face_crop(
+                working,
+                redrawn_pil,
+                crop_box,
+                face_bbox=bbox,
+                exclude_bboxes=other_bboxes,
+            )
     final_buf = io.BytesIO()
     working.save(final_buf, format="PNG")
     return final_buf.getvalue()
@@ -1007,6 +1137,15 @@ def start_studio_face_redraw(
                 with _STUDIO_LOCK:
                     job_state["current_label"] = lbl
 
+            all_scene_bboxes: list[list[float]] | None = None
+            try:
+                det_scene = detect_faces_in_image(settings.db_path, src_path, max_faces=6)
+                detected_boxes = [f["bbox"] for f in (det_scene.get("faces") or [])]
+                if detected_boxes:
+                    all_scene_bboxes = detected_boxes
+            except Exception:
+                all_scene_bboxes = None
+
             out_bytes = _run_face_redraw_passes(
                 client,
                 base_img,
@@ -1020,6 +1159,7 @@ def start_studio_face_redraw(
                 use_lora_bypass=use_lora_bypass,
                 use_slg=use_slg,
                 status_cb=_set_lbl,
+                all_scene_bboxes=all_scene_bboxes,
             )
             fname = f"faces_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
             out_path = img_dir / fname

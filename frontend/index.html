@@ -4181,7 +4181,19 @@
 
       const like = state.studioLikeness[String(im.id)];
       let scoreHtml = "";
-      if (like && like.score != null) {
+      if (like && Array.isArray(like.characters) && like.characters.length >= 2) {
+        scoreHtml = like.characters.map((c) => {
+          const pct = Math.round(c.score * 100);
+          const cls = likenessClass(c.score);
+          const baseTxt = c.baseline != null ? ` · Gốc ${Math.round(c.baseline * 100)}%` : "";
+          return `
+            <div class="lb-score-row ${cls}">
+              ${renderLikenessRing(c.score, 22)}
+              <span class="lb-score-val">${pct}%</span>
+              <span class="lb-score-sub">${esc(c.dataset_name || "")}${esc(baseTxt)}</span>
+            </div>`;
+        }).join("");
+      } else if (like && like.score != null) {
         const pct = Math.round(like.score * 100);
         const cls = likenessClass(like.score);
         const baseTxt = like.baseline != null ? `Ảnh gốc: ${Math.round(like.baseline * 100)}%` : "";
@@ -4334,7 +4346,7 @@
             <div class="grid-2">
               <div class="field">
                 <label for="lb-fr-denoise">Denoise</label>
-                <input id="lb-fr-denoise" type="number" step="0.05" min="0.2" max="0.85" value="0.55" />
+                <input id="lb-fr-denoise" type="number" step="0.05" min="0.2" max="0.85" value="0.65" />
               </div>
               <div class="field">
                 <label for="lb-fr-crop">Crop px</label>
@@ -4382,7 +4394,7 @@
         showToast("Chọn LoRA cho ít nhất 1 khuôn mặt.", true);
         return;
       }
-      const denoise = Number($("lb-fr-denoise")?.value || 0.55);
+      const denoise = Number($("lb-fr-denoise")?.value || 0.65);
       const crop_size = Number($("lb-fr-crop")?.value || 768);
       try {
         await loadSessions();
@@ -7501,11 +7513,18 @@
         const loras = im.loras || [];
         const loraTag = formatShortLoraTag(loras);
         const hasLike = !!(like && like.score != null);
+        const multiChars = (hasLike && Array.isArray(like.characters) && like.characters.length >= 2) ? like.characters : null;
         let pillHtml = "";
         if (hasLike || loraTag) {
           const cls = hasLike ? likenessClass(like.score) : "";
           const tipParts = [];
-          if (hasLike) {
+          if (multiChars) {
+            for (const c of multiChars) {
+              const pct = Math.round(c.score * 100);
+              const baseTxt = c.baseline != null ? ` (Gốc: ${Math.round(c.baseline * 100)}%)` : "";
+              tipParts.push(`${c.dataset_name}: ${pct}%${baseTxt}`);
+            }
+          } else if (hasLike) {
             const pct = Math.round(like.score * 100);
             const baseTxt = like.baseline != null ? ` (Ảnh gốc: ${Math.round(like.baseline * 100)}%)` : "";
             tipParts.push(`AdaFace: ${pct}%${baseTxt}`);
@@ -7513,7 +7532,12 @@
           for (const l of loras) {
             tipParts.push(`${l.name || l.filename} ×${Number(l.strength ?? 1).toFixed(2)}`);
           }
-          const ringPart = hasLike ? `${renderLikenessRing(like.score, 18)}<span>${Math.round(like.score * 100)}%</span>` : "";
+          const scoreTxt = hasLike
+            ? (multiChars
+              ? multiChars.map((c) => `${Math.round(c.score * 100)}%`).join(" / ")
+              : `${Math.round(like.score * 100)}%`)
+            : "";
+          const ringPart = hasLike ? `${renderLikenessRing(like.score, 18)}<span>${scoreTxt}</span>` : "";
           const sepPart = hasLike && loraTag ? `<span class="st-pill-sep">·</span>` : "";
           const loraPart = loraTag ? `<span class="st-pill-lora">${esc(loraTag)}</span>` : "";
           pillHtml = `<span class="st-like-pill ${cls}${hasLike ? "" : " no-ring"}" title="${esc(tipParts.join("\n"))}" onclick="event.stopPropagation();openStudioLightbox(${im.id})">${ringPart}${sepPart}${loraPart}</span>`;

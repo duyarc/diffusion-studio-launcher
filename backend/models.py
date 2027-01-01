@@ -421,7 +421,7 @@ class FaceRedrawTarget(BaseModel):
 
 class StudioFaceRedrawRequest(BaseModel):
     targets: list[FaceRedrawTarget] = Field(min_length=1, max_length=6)
-    denoise: float = Field(default=0.55, ge=0.2, le=0.85)
+    denoise: float = Field(default=0.65, ge=0.2, le=0.85)
     crop_size: int = Field(default=768, ge=512, le=1024)
     steps: int | None = Field(default=None, ge=1, le=80)
     cfg: float | None = Field(default=None, ge=0.5, le=15.0)
