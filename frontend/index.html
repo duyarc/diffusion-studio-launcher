@@ -6415,6 +6415,7 @@
         loadTrainLikeness(job.id, sampleGroups);
       }
 
+      const jobFinished = ["completed", "failed", "cancelled"].includes(job.status);
       box.innerHTML = steps.map((step) => {
         const ck = ckpts.find((c) => Number(c.step) === step);
         const sg = sampleGroups.find((s) => Number(s.step) === step);
@@ -6462,7 +6463,7 @@
             <div class="tr-sample-strip">
               ${imgs.length
                 ? imgs.map((im) => `<div class="tr-sample-thumb" onclick="openLightbox('${esc(im.url)}')"><img src="${esc(im.url)}" alt="Step ${step}" loading="lazy" /></div>`).join("")
-                : `<span class="dim" style="font-size:12px;">Đang chờ ảnh sample...</span>`}
+                : `<span class="dim" style="font-size:12px;">${jobFinished ? "Không có ảnh sample ở mốc này" : "Đang chờ ảnh sample..."}</span>`}
             </div>
             <div style="text-align:right;white-space:nowrap;">${actionHtml}</div>
           </div>`;

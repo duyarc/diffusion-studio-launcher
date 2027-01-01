@@ -200,17 +200,19 @@ def build_moss_aitoolkit_yaml(
     return yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True)
 
 
-def _align_fizgig_clean_end_epochs(raw_epochs: int) -> int:
-    """Snap max_epochs onto a peak 40% clean-end epoch (epoch % 3 == 1) for slide 11:7:40:8:3."""
+def _align_fizgig_clean_end_epochs(raw_epochs: int, sample_every_epochs: int = 3) -> int:
+    """Snap max_epochs onto a multiple of sample_every_epochs (multiple of 3 -> 40% #1)
+    so the final checkpoint avoids 11% layout-refresh epochs AND always generates final samples."""
     e = max(10, min(150, int(raw_epochs)))
-    mod = e % 3
-    if mod == 2:
-        # Avoid 11% layout-refresh epoch (8, 11, ..., 68, 71).
-        return max(10, e - 1)
-    if mod == 0:
-        # Advance from 40% #1 to consecutive 40% #2 peak.
-        return e + 1 if e + 1 <= 150 else e - 2
-    return e
+    unit = max(3, int(sample_every_epochs))
+    if unit % 3 != 0:
+        unit = max(3, round(unit / 3) * 3)
+    snapped = max(unit, round(e / unit) * unit)
+    while snapped > 150 and snapped - unit >= unit:
+        snapped -= unit
+    while snapped < 10 and snapped + unit <= 150:
+        snapped += unit
+    return snapped
 
 
 def _align_fizgig_interval_epochs(raw_interval: int) -> int:
@@ -242,11 +244,11 @@ def build_moss_fizgig_config(
     prompts = _build_sample_prompts(trigger_word, subject_class, mode)
 
     num_images = max(1, int(image_count or 1))
-    raw_max_epochs = max(10, min(150, round(int(steps) / num_images)))
-    max_epochs = _align_fizgig_clean_end_epochs(raw_max_epochs)
-    effective_total_steps = max_epochs * num_images
     save_every_epochs = _align_fizgig_interval_epochs(max(1, round(int(save_every) / num_images)))
     sample_every_epochs = _align_fizgig_interval_epochs(max(1, round(int(sample_every) / num_images)))
+    raw_max_epochs = max(10, min(150, round(int(steps) / num_images)))
+    max_epochs = _align_fizgig_clean_end_epochs(raw_max_epochs, sample_every_epochs)
+    effective_total_steps = max_epochs * num_images
 
     bm = (base_model_id or "OpenMOSS-Team/MOSS-Image-Base").strip()
     if bm == "OpenMOSS-Team/MOSS-Image-SFT":
