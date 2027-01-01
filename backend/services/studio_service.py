@@ -215,6 +215,36 @@ def list_all_studio_images(
     return [decorate_studio_image(r) for r in list_studio_images(settings.db_path, q=q, lora=lora, mode=mode)]
 
 
+def studio_pass1_cache_dir(db_path: Path) -> Path:
+    d = (db_path.parent / "studio" / "pass1_cache").resolve()
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _pass1_cache_path(db_path: Path, filename: str) -> Path:
+    return studio_pass1_cache_dir(db_path) / Path(filename).name
+
+
+def _find_clean_pass1_path(db_path: Path, row: dict[str, Any]) -> Path | None:
+    cur: dict[str, Any] | None = row
+    seen: set[int] = set()
+    for _ in range(4):
+        if not cur:
+            return None
+        cand = _pass1_cache_path(db_path, str(cur.get("filename") or ""))
+        if cand.name and cand.exists():
+            return cand
+        src_id = cur.get("source_image_id")
+        if src_id is None:
+            return None
+        sid = int(src_id)
+        if sid in seen:
+            return None
+        seen.add(sid)
+        cur = get_studio_image(db_path, sid)
+    return None
+
+
 def remove_studio_image(settings: Settings, image_id: int) -> bool:
     row = get_studio_image(settings.db_path, image_id)
     if not row:
@@ -222,6 +252,10 @@ def remove_studio_image(settings: Settings, image_id: int) -> bool:
     try:
         path = resolve_safe_studio_file(settings.db_path, row["filename"])
         path.unlink(missing_ok=True)
+    except Exception:
+        pass
+    try:
+        _pass1_cache_path(settings.db_path, row["filename"]).unlink(missing_ok=True)
     except Exception:
         pass
     return delete_studio_image(settings.db_path, image_id)
@@ -355,8 +389,11 @@ def start_studio_generation(
                         out_path = img_dir / fname
                         out_path.write_bytes(png_bytes)
                         if use_two_char:
+                            pass1_path = _pass1_cache_path(settings.db_path, fname)
+                            pass1_path.write_bytes(png_bytes)
                             if cancel_ev.is_set():
                                 out_path.unlink(missing_ok=True)
+                                pass1_path.unlink(missing_ok=True)
                                 with _STUDIO_LOCK:
                                     job_state["status"] = "cancelled"
                                     job_state["current_label"] = "Đã dừng"
@@ -937,10 +974,15 @@ def _run_face_redraw_passes(
     use_slg: bool,
     status_cb: Callable[[str], None] | None = None,
     all_scene_bboxes: list[list[float]] | None = None,
+    crop_source_img: Image.Image | None = None,
 ) -> bytes:
     """Run sequential single-LoRA img2img redraws from a clean base image and composite without overlap."""
-    source_clean = base_img.convert("RGB")
-    working = source_clean.copy()
+    working = base_img.convert("RGB").copy()
+    if crop_source_img is not None:
+        cand = crop_source_img.convert("RGB")
+        source_clean = cand if cand.size == working.size else working.copy()
+    else:
+        source_clean = working.copy()
     scene_boxes = list(all_scene_bboxes) if all_scene_bboxes else [b for b, _, _ in targets_with_profiles]
     total = len(targets_with_profiles)
     for i, (bbox, lora_item, profile) in enumerate(targets_with_profiles):
@@ -1007,6 +1049,7 @@ def detect_studio_image_faces(settings: Settings, image_id: int) -> dict[str, An
     img_path = resolve_safe_studio_file(settings.db_path, row["filename"])
     if not img_path.exists():
         raise FileNotFoundError("File ảnh không còn trên ổ đĩa.")
+    clean_p1 = _find_clean_pass1_path(settings.db_path, row)
     det = detect_faces_in_image(settings.db_path, img_path, max_faces=6)
     faces = det.get("faces") or []
     img_loras = [l for l in (row.get("loras") or []) if isinstance(l, dict) and l.get("id") is not None]
@@ -1020,7 +1063,18 @@ def detect_studio_image_faces(settings: Settings, image_id: int) -> dict[str, An
                 settings, l, train_jobs, ds_by_id, extract_missing=False
             )
             ds_ids.append(prof.get("dataset_id") or None)
-        assigned = match_faces_to_datasets(settings.db_path, img_path, faces, ds_ids)
+        match_img_path = img_path
+        match_faces = faces
+        if clean_p1 and clean_p1.exists():
+            try:
+                p1_det = detect_faces_in_image(settings.db_path, clean_p1, max_faces=6)
+                p1_faces = p1_det.get("faces") or []
+                if len(p1_faces) == len(faces):
+                    match_img_path = clean_p1
+                    match_faces = p1_faces
+            except Exception:
+                pass
+        assigned = match_faces_to_datasets(settings.db_path, match_img_path, match_faces, ds_ids)
         for slot_i, f_idx in enumerate(assigned):
             if f_idx is not None and 0 <= f_idx < len(suggested):
                 suggested[f_idx] = int(img_loras[slot_i]["id"])
@@ -1030,6 +1084,7 @@ def detect_studio_image_faces(settings: Settings, image_id: int) -> dict[str, An
         "height": det["height"],
         "faces": faces,
         "suggested_lora_ids": suggested,
+        "has_clean_pass1": bool(clean_p1 is not None),
     }
 
 
@@ -1131,7 +1186,7 @@ def start_studio_face_redraw(
             use_seed = int(req.seed if req.seed is not None else (src_row.get("seed") or random.randint(1, 2**31 - 1)))
 
             with Image.open(io.BytesIO(src_bytes)) as pil_src:
-                base_img = ImageOps.exif_transpose(pil_src).convert("RGB")
+                src_img = ImageOps.exif_transpose(pil_src).convert("RGB")
 
             def _set_lbl(lbl: str) -> None:
                 with _STUDIO_LOCK:
@@ -1145,6 +1200,20 @@ def start_studio_face_redraw(
                     all_scene_bboxes = detected_boxes
             except Exception:
                 all_scene_bboxes = None
+
+            base_img = src_img
+            crop_source_img: Image.Image | None = None
+            clean_p1 = _find_clean_pass1_path(settings.db_path, src_row)
+            if clean_p1 and clean_p1.exists():
+                try:
+                    with Image.open(clean_p1) as pil_p1:
+                        p1_img = ImageOps.exif_transpose(pil_p1).convert("RGB")
+                    if p1_img.size == src_img.size:
+                        crop_source_img = p1_img
+                        if all_scene_bboxes and len(active_targets) >= len(all_scene_bboxes):
+                            base_img = p1_img
+                except Exception:
+                    crop_source_img = None
 
             out_bytes = _run_face_redraw_passes(
                 client,
@@ -1160,6 +1229,7 @@ def start_studio_face_redraw(
                 use_slg=use_slg,
                 status_cb=_set_lbl,
                 all_scene_bboxes=all_scene_bboxes,
+                crop_source_img=crop_source_img,
             )
             fname = f"faces_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
             out_path = img_dir / fname

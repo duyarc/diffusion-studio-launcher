@@ -4336,9 +4336,12 @@
           `;
         }).join("");
 
+        const swapBtn = faces.length === 2
+          ? `<button type="button" class="btn-ghost btn-sm" style="padding:1px 7px;font-size:11px;text-transform:none;letter-spacing:0;" onclick="swapLightboxFaceRedrawLoras()">⇄ Đảo mặt</button>`
+          : "";
         $("lb-ins-body").innerHTML = `
           <div>
-            <div class="lb-sec-head"><span>Vẽ lại mặt (${faces.length})</span></div>
+            <div class="lb-sec-head"><span>Vẽ lại mặt (${faces.length})</span>${swapBtn}</div>
             ${rowsHtml}
           </div>
           <details class="adv" style="margin-top:8px;">
@@ -4358,14 +4361,37 @@
             </div>
           </details>
         `;
+        const applyTip = data.has_clean_pass1
+          ? "Vẽ lại từ ảnh gốc Pass 1 sạch"
+          : "Vẽ lại trực tiếp trên ảnh hiện tại";
         $("lb-ins-foot").innerHTML = `
           <div class="lb-primary-row">
             <button type="button" class="btn-ghost btn-sm" onclick="cancelLightboxFaceRedraw()">Hủy</button>
-            <button type="button" class="btn-primary btn-sm" onclick="applyLightboxFaceRedraw(${imageId})">Áp dụng</button>
+            <button type="button" class="btn-primary btn-sm" title="${esc(applyTip)}" onclick="applyLightboxFaceRedraw(${imageId})">Áp dụng</button>
           </div>
         `;
       } catch (e) {
         showToast(e.message, true);
+      }
+    }
+
+    function swapLightboxFaceRedrawLoras() {
+      const sel0 = $("lb-fr-lora-0");
+      const sel1 = $("lb-fr-lora-1");
+      const str0 = $("lb-fr-str-0");
+      const str1 = $("lb-fr-str-1");
+      if (!sel0 || !sel1) return;
+      const tmpVal = sel0.value;
+      sel0.value = sel1.value;
+      sel1.value = tmpVal;
+      if (str0 && str1) {
+        const tmpStr = str0.value;
+        str0.value = str1.value;
+        str1.value = tmpStr;
+        const lbl0 = $("lb-fr-str-val-0");
+        const lbl1 = $("lb-fr-str-val-1");
+        if (lbl0) lbl0.textContent = Number(str0.value).toFixed(2);
+        if (lbl1) lbl1.textContent = Number(str1.value).toFixed(2);
       }
     }
 

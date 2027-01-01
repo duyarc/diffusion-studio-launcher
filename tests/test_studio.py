@@ -726,3 +726,243 @@ def test_multi_character_studio_likeness_matches_each_face(tmp_path: Path, monke
     assert by_ds["ds-td"]["score"] == 0.8
     assert entry["score"] == 0.8
     assert entry["dataset_name"] == "Duy + trieudang"
+
+
+def test_gender_constrained_face_matching(tmp_path: Path, monkeypatch) -> None:
+    import numpy as np
+    from PIL import Image
+    from backend.db import create_dataset
+    from backend.services import face_likeness as fl
+
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    create_dataset(s.db_path, {"id": "ds-m", "name": "Duy", "trigger_word": "tdduy", "subject_class": "young man"})
+    create_dataset(s.db_path, {"id": "ds-f", "name": "TD", "trigger_word": "trieudang", "subject_class": "young woman"})
+    create_dataset(s.db_path, {"id": "ds-u", "name": "Obj", "trigger_word": "obj", "subject_class": ""})
+
+    assert fl._infer_dataset_gender(s.db_path, "ds-m") == "male"
+    assert fl._infer_dataset_gender(s.db_path, "ds-f") == "female"
+    assert fl._infer_dataset_gender(s.db_path, "ds-u") is None
+
+    img_path = tmp_path / "scene.png"
+    Image.new("RGB", (600, 400), (100, 100, 100)).save(img_path)
+
+    # Face 0 (left) is woman (p_male=0.05); Face 1 (right) is man (p_male=0.92).
+    # Intentionally give INVERTED noisy AdaFace embeddings (sim=0.10 to wrong dataset).
+    class _FakeScorer:
+        model_id = "adaface_ir101"
+
+        def _ensure_loaded(self):
+            return None
+
+        def _detect_all_raw(self, rgb):
+            return [
+                (np.array([50.0, 50.0, 150.0, 170.0]), np.zeros((5, 2)), 0.9),
+                (np.array([350.0, 60.0, 450.0, 180.0]), np.zeros((5, 2)), 0.9),
+            ]
+
+        def predict_gender_age(self, rgb, bbox):
+            return (0.05, 24.0) if bbox[0] < 200 else (0.92, 28.0)
+
+        def _embed_crop(self, aligned, order):
+            # Face 0 vs Face 1 distinguished by call counter
+            idx = _FakeScorer.calls
+            _FakeScorer.calls += 1
+            # Calls 0,1 = Face 0 (left woman); Calls 2,3 = Face 1 (right man)
+            if idx < 2:
+                return np.array([1.0, 0.0, 0.0], dtype=np.float32)
+            return np.array([0.0, 1.0, 0.0], dtype=np.float32)
+
+    _FakeScorer.calls = 0
+    monkeypatch.setattr(fl, "_get_scorer", lambda db_path: _FakeScorer())
+    monkeypatch.setattr(fl, "_align_face_112", lambda rgb, kps: np.zeros((112, 112, 3), dtype=np.uint8))
+    # Inverted noisy anchors: male anchor slightly closer to Face 0, female slightly closer to Face 1
+    monkeypatch.setattr(
+        fl,
+        "get_dataset_anchors",
+        lambda db_path, ds_id: (
+            ([np.array([0.15, 0.0, 0.988], dtype=np.float32)], 0.6, ["m.png"])
+            if ds_id == "ds-m"
+            else ([np.array([0.0, 0.15, 0.988], dtype=np.float32)], 0.55, ["f.png"])
+        ),
+    )
+
+    faces = [
+        {"index": 0, "bbox": [50.0, 50.0, 150.0, 170.0]},
+        {"index": 1, "bbox": [350.0, 60.0, 450.0, 180.0]},
+    ]
+    assigned = fl.match_faces_to_datasets(s.db_path, img_path, faces, ["ds-m", "ds-f"])
+    assert assigned == [1, 0]  # ds-m -> Face 1 (man), ds-f -> Face 0 (woman)
+
+
+def test_pass1_cache_lifecycle_and_redraw(tmp_path: Path, monkeypatch) -> None:
+    import io
+    import json
+    from PIL import Image
+    from backend.db import create_dataset, create_lora, update_dataset
+    from backend.models import FaceRedrawTarget, StudioFaceRedrawRequest, StudioLoraSpec
+    import backend.services.studio_service as ss
+
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    now = utc_now_iso()
+    create_pod_session(
+        s.db_path,
+        {
+            "pod_id": "pod_p1",
+            "name": "tpl-studio-moss",
+            "gpu_id": "NVIDIA RTX PRO 4000 Blackwell",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.57,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "agent_token": "tok_p1",
+            "comfy_url": "https://pod_p1-8188.proxy.runpod.net",
+            "agent_url": "https://pod_p1-8189.proxy.runpod.net",
+            "status": "ready",
+            "disk_gb": 45,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 8,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+    create_dataset(s.db_path, {"id": "d-m", "name": "Duy", "trigger_word": "tdduy", "subject_class": "young man"})
+    create_dataset(s.db_path, {"id": "d-f", "name": "TD", "trigger_word": "trieudang", "subject_class": "young woman"})
+    update_dataset(s.db_path, "d-m", appearance_profile="a young Asian man")
+    update_dataset(s.db_path, "d-f", appearance_profile="a young Asian woman")
+    l1 = create_lora(s.db_path, {"name": "tdduy", "base_model": "MOSS Image", "source": "hf_private", "filename": "tdduy.safetensors", "trigger_words": ["tdduy"]})
+    l2 = create_lora(s.db_path, {"name": "trieudang", "base_model": "MOSS Image", "source": "hf_private", "filename": "trieudang.safetensors", "trigger_words": ["trieudang"]})
+
+    def _png(color: tuple[int, int, int], size: tuple[int, int] = (1152, 896)) -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", size, color).save(buf, format="PNG")
+        return buf.getvalue()
+
+    pass1_png = _png((10, 20, 30))
+    pass2_a_png = _png((200, 40, 40), (768, 768))
+    pass2_b_png = _png((40, 200, 40), (768, 768))
+    view_seq = [pass1_png, pass2_a_png, pass2_b_png]
+    uploaded_crops: list[tuple[int, int, int]] = []
+    call_n = {"n": 0}
+
+    def comfy_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/object_info/UNETLoader":
+            return httpx.Response(200, json={"UNETLoader": {"input": {"required": {"unet_name": [["snofs_moss_int8_convrot.safetensors"]]}}}})
+        if req.url.path == "/object_info/CLIPLoader":
+            return httpx.Response(200, json={"CLIPLoader": {"input": {"required": {"clip_name": [["qwen3.5_9b.safetensors"]]}}}})
+        if req.url.path == "/object_info/VAELoader":
+            return httpx.Response(200, json={"VAELoader": {"input": {"required": {"vae_name": [["flux2-vae.safetensors"]]}}}})
+        if req.url.path == "/object_info/LoraLoaderModelOnly":
+            return httpx.Response(200, json={"LoraLoaderModelOnly": {"input": {"required": {"lora_name": [["tdduy.safetensors", "trieudang.safetensors"]]}}}})
+        if req.url.path == "/object_info/LoraLoaderBypassModelOnly":
+            return httpx.Response(200, json={"LoraLoaderBypassModelOnly": {}})
+        if req.url.path == "/object_info/SkipLayerGuidanceDiTSimple":
+            return httpx.Response(200, json={"SkipLayerGuidanceDiTSimple": {}})
+        if req.url.path == "/upload/image":
+            raw = req.content
+            png_start = raw.find(b"\x89PNG")
+            if png_start >= 0:
+                png_end = raw.find(b"IEND\xaeB`\x82", png_start)
+                if png_end > png_start:
+                    with Image.open(io.BytesIO(raw[png_start : png_end + 8])) as up_im:
+                        uploaded_crops.append(up_im.convert("RGB").getpixel((384, 384)))
+            return httpx.Response(200, json={"name": "up_c.png", "subfolder": ""})
+        if req.url.path == "/prompt":
+            call_n["n"] += 1
+            return httpx.Response(200, json={"prompt_id": f"p_{call_n['n']}"})
+        if req.url.path.startswith("/history/p_"):
+            pid = req.url.path.split("/")[-1]
+            return httpx.Response(200, json={pid: {"status": {"status_str": "success"}, "outputs": {"9": {"images": [{"filename": "o.png", "subfolder": "", "type": "output"}]}}}})
+        if req.url.path == "/view":
+            return httpx.Response(200, content=view_seq.pop(0), headers={"content-type": "image/png"})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        ss,
+        "detect_faces_in_image",
+        lambda db_path, img_path, max_faces=6: {
+            "width": 1152,
+            "height": 896,
+            "faces": [
+                {"index": 0, "bbox": [180.0, 140.0, 340.0, 320.0], "norm_bbox": [0.15, 0.15, 0.3, 0.35], "score": 0.92},
+                {"index": 1, "bbox": [700.0, 150.0, 860.0, 330.0], "norm_bbox": [0.6, 0.16, 0.75, 0.36], "score": 0.91},
+            ],
+        },
+    )
+    monkeypatch.setattr(ss, "match_faces_to_datasets", lambda db_path, img_path, faces, ds_ids: [0, 1])
+
+    job = start_studio_generation(
+        s,
+        StudioGenerateRequest(
+            mode="create",
+            preset_id="moss-image-sft-int8",
+            prompt="tdduy and trieudang",
+            loras=[
+                StudioLoraSpec(id=l1["id"], name=l1["name"], filename=l1["filename"], strength=1.15),
+                StudioLoraSpec(id=l2["id"], name=l2["name"], filename=l2["filename"], strength=1.2),
+            ],
+            two_character_mode=True,
+            aspect_ratio="4:3",
+            count=1,
+            steps=30,
+            cfg=4.0,
+            seed=10,
+            pod_id="pod_p1",
+        ),
+        comfy_transport=httpx.MockTransport(comfy_handler),
+        sync_for_test=True,
+    )
+    assert job["status"] == "done"
+    created = job["created_images"][0]
+    p1_path = ss._pass1_cache_path(s.db_path, created["filename"])
+    assert p1_path.exists()
+    with Image.open(p1_path) as pim:
+        assert pim.convert("RGB").getpixel((260, 230)) == (10, 20, 30)
+
+    # detect_studio_image_faces reports has_clean_pass1 == True
+    det_res = ss.detect_studio_image_faces(s, created["id"])
+    assert det_res["has_clean_pass1"] is True
+
+    # Redraw ONLY face 0: must crop from clean Pass 1 (10,20,30) while preserving face 1 (40,200,40)
+    uploaded_crops.clear()
+    view_seq.extend([_png((250, 250, 40), (768, 768))])
+    rj = ss.start_studio_face_redraw(
+        s,
+        created["id"],
+        StudioFaceRedrawRequest(
+            targets=[FaceRedrawTarget(face_index=0, bbox=[180.0, 140.0, 340.0, 320.0], lora_id=l2["id"], strength=1.15)],
+            pod_id="pod_p1",
+        ),
+        comfy_transport=httpx.MockTransport(comfy_handler),
+        sync_for_test=True,
+    )
+    assert rj["status"] == "done"
+    assert uploaded_crops == [(10, 20, 30)]
+    redrawn_1 = rj["created_images"][0]
+    with Image.open(ss.resolve_safe_studio_file(s.db_path, redrawn_1["filename"])) as rim:
+        assert rim.convert("RGB").getpixel((260, 230)) == (250, 250, 40)
+        assert rim.convert("RGB").getpixel((780, 240)) == (40, 200, 40)
+
+    # Redraw ALL 2 faces: base resets cleanly to Pass 1 (10,20,30)
+    uploaded_crops.clear()
+    view_seq.extend([_png((100, 100, 250), (768, 768)), _png((250, 100, 250), (768, 768))])
+    rj2 = ss.start_studio_face_redraw(
+        s,
+        created["id"],
+        StudioFaceRedrawRequest(
+            targets=[
+                FaceRedrawTarget(face_index=0, bbox=[180.0, 140.0, 340.0, 320.0], lora_id=l2["id"], strength=1.15),
+                FaceRedrawTarget(face_index=1, bbox=[700.0, 150.0, 860.0, 330.0], lora_id=l1["id"], strength=1.15),
+            ],
+            pod_id="pod_p1",
+        ),
+        comfy_transport=httpx.MockTransport(comfy_handler),
+        sync_for_test=True,
+    )
+    assert rj2["status"] == "done"
+    assert uploaded_crops == [(10, 20, 30), (10, 20, 30)]
+
+    # Removing original studio image also removes hidden Pass 1 cache file
+    assert remove_studio_image(s, created["id"]) is True
+    assert not p1_path.exists()

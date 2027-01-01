@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import threading
 from pathlib import Path
@@ -50,6 +51,24 @@ _EMBED_SPECS = [
     },
 ]
 
+_GENDERAGE_SPECS = [
+    {
+        "repo_id": "lithiumice/insightface",
+        "filename": "models/buffalo_l/genderage.onnx",
+        "local_name": "genderage.onnx",
+    },
+    {
+        "repo_id": "karanjakhar/insightface_weights",
+        "filename": "genderage.onnx",
+        "local_name": "genderage.onnx",
+    },
+    {
+        "repo_id": "yolkailtd/face-swap-models",
+        "filename": "insightface/models/buffalo_l/genderage.onnx",
+        "local_name": "genderage.onnx",
+    },
+]
+
 _DET_INPUT_SIZE = 640
 _DET_SCORE_THRESH = 0.45
 _DET_NMS_IOU = 0.40
@@ -60,10 +79,17 @@ _DET_NUM_ANCHORS = 2
 _EMBED_CHANNEL_ORDER = "bgr"
 
 
-def _ensure_model_file(models_dir: Path, repo_id: str, filename: str, local_name: str) -> Path:
+def _ensure_model_file(
+    models_dir: Path,
+    repo_id: str,
+    filename: str,
+    local_name: str,
+    *,
+    min_size_bytes: int = 1_000_000,
+) -> Path:
     models_dir.mkdir(parents=True, exist_ok=True)
     dest = models_dir / local_name
-    if dest.exists() and dest.stat().st_size > 1_000_000:
+    if dest.exists() and dest.stat().st_size > min_size_bytes:
         return dest
     from huggingface_hub import hf_hub_download
 
@@ -167,6 +193,49 @@ def _load_rgb_upright(image_path: Path) -> np.ndarray:
         return np.asarray(im, dtype=np.uint8)
 
 
+def _crop_genderage_96(rgb: np.ndarray, bbox: np.ndarray) -> np.ndarray:
+    """Loose-crop a 96x96 RGB face chip matching InsightFace face_align.transform(..., scale=1.5)."""
+    bw = max(16.0, float(bbox[2] - bbox[0]))
+    bh = max(16.0, float(bbox[3] - bbox[1]))
+    cx = float(bbox[0] + bbox[2]) * 0.5
+    cy = float(bbox[1] + bbox[3]) * 0.5
+    side = max(bw, bh) * 1.5
+    inv_s = side / 96.0
+    coeffs = (inv_s, 0.0, cx - 48.0 * inv_s, 0.0, inv_s, cy - 48.0 * inv_s)
+    pil = Image.fromarray(rgb, mode="RGB")
+    aligned = pil.transform((96, 96), Image.Transform.AFFINE, coeffs, resample=Image.Resampling.BILINEAR)
+    return np.asarray(aligned, dtype=np.uint8)
+
+
+def _parse_gender_text(text: str) -> str | None:
+    t = str(text or "").strip().lower()
+    if not t:
+        return None
+    has_female = bool(re.search(r"\b(woman|women|female|girl|lady)\b", t))
+    has_male = bool(re.search(r"\b(man|men|male|boy|guy|gentleman)\b", t))
+    if has_female and not has_male:
+        return "female"
+    if has_male and not has_female:
+        return "male"
+    return None
+
+
+def _infer_dataset_gender(db_path: Path, dataset_id: str | None) -> str | None:
+    if not dataset_id:
+        return None
+    try:
+        with _connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT subject_class, appearance_profile FROM datasets WHERE id = ?",
+                (dataset_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return _parse_gender_text(row["subject_class"]) or _parse_gender_text(row["appearance_profile"])
+    except Exception:
+        return None
+
+
 class _FaceScorer:
     """Thread-safe lazy singleton wrapping SCRFD-10G + AdaFace ONNXRuntime sessions."""
 
@@ -178,8 +247,67 @@ class _FaceScorer:
         self._emb_sess: Any = None
         self._emb_input_name: str = ""
         self._emb_output_name: str = ""
+        self._ga_sess: Any = None
+        self._ga_input_name: str = ""
+        self._ga_output_name: str = ""
+        self._ga_failed: bool = False
         self.model_id: str = MODEL_ID
         self._anchor_cache: dict[tuple[str, int, int], np.ndarray] = {}
+
+    def _ensure_genderage_loaded(self) -> bool:
+        if self._ga_sess is not None:
+            return True
+        if self._ga_failed:
+            return False
+        with self._lock:
+            if self._ga_sess is not None:
+                return True
+            if self._ga_failed:
+                return False
+            import onnxruntime as ort
+
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = 2
+            so.inter_op_num_threads = 1
+            providers = ["CPUExecutionProvider"]
+            last_err: Exception | None = None
+            for spec in _GENDERAGE_SPECS:
+                try:
+                    ga_path = _ensure_model_file(
+                        self._models_dir,
+                        spec["repo_id"],
+                        spec["filename"],
+                        spec["local_name"],
+                        min_size_bytes=500_000,
+                    )
+                    ga_sess = ort.InferenceSession(str(ga_path), sess_options=so, providers=providers)
+                    self._ga_sess = ga_sess
+                    self._ga_input_name = ga_sess.get_inputs()[0].name
+                    self._ga_output_name = ga_sess.get_outputs()[0].name
+                    return True
+                except Exception as exc:
+                    last_err = exc
+                    logger.warning("Failed to load genderage model %s/%s: %s", spec["repo_id"], spec["filename"], exc)
+            self._ga_failed = True
+            logger.warning("All genderage.onnx mirrors failed: %s", last_err)
+            return False
+
+    def predict_gender_age(self, rgb: np.ndarray, bbox: np.ndarray) -> tuple[float, float] | None:
+        """Predict (p_male, estimated_age) from RGB image and xyxy bbox using genderage.onnx."""
+        if not self._ensure_genderage_loaded():
+            return None
+        crop = _crop_genderage_96(rgb, bbox).astype(np.float32)
+        inp = np.ascontiguousarray(crop.transpose(2, 0, 1)[None, ...], dtype=np.float32)
+        out = self._ga_sess.run([self._ga_output_name], {self._ga_input_name: inp})[0]
+        raw = np.asarray(out, dtype=np.float64).reshape(-1)
+        if raw.size < 2:
+            return None
+        logits = raw[:2] - float(np.max(raw[:2]))
+        exp_l = np.exp(logits)
+        probs = exp_l / max(1e-12, float(np.sum(exp_l)))
+        p_male = float(probs[1])
+        age = max(0.0, float(raw[2]) * 100.0) if raw.size >= 3 else 0.0
+        return p_male, age
 
     def _ensure_loaded(self) -> None:
         if self._det_sess is not None and self._emb_sess is not None:
@@ -450,8 +578,10 @@ def match_faces_to_datasets(
     image_path: Path,
     faces: list[dict[str, Any]],
     dataset_ids: list[str | None],
+    *,
+    expected_genders: list[str | None] | None = None,
 ) -> list[int | None]:
-    """Assign each dataset slot to a distinct detected face index (AdaFace greedy max, fallback L->R)."""
+    """Assign each dataset slot to a distinct detected face index (gender-constrained + AdaFace tie-break)."""
     n_faces = len(faces)
     n_slots = len(dataset_ids)
     if n_faces == 0 or n_slots == 0:
@@ -478,6 +608,24 @@ def match_faces_to_datasets(
         if len(raw_filtered) != n_faces:
             return _fallback()
 
+        slot_genders: list[str | None] = []
+        for s_idx, ds_id in enumerate(dataset_ids):
+            g_val = expected_genders[s_idx] if (expected_genders and s_idx < len(expected_genders)) else None
+            if g_val not in ("male", "female"):
+                g_val = _infer_dataset_gender(db_path, ds_id)
+            slot_genders.append(g_val)
+
+        face_p_males: list[float | None] = []
+        for bbox, _kps in raw_filtered:
+            try:
+                ga = scorer.predict_gender_age(rgb, bbox)
+                face_p_males.append(ga[0] if ga is not None else None)
+            except Exception:
+                face_p_males.append(None)
+
+        has_mixed_gender = ("male" in slot_genders and "female" in slot_genders)
+        has_gender_preds = any(p is not None for p in face_p_males)
+
         face_embs: list[np.ndarray] = []
         for _bbox, kps in raw_filtered:
             aligned = _align_face_112(rgb, kps)
@@ -495,25 +643,44 @@ def match_faces_to_datasets(
             anchors_by_slot.append(anc)
             if anc:
                 has_any_anchor = True
-        if not has_any_anchor:
+        if not has_any_anchor and not (has_mixed_gender and has_gender_preds):
             return _fallback()
 
         import itertools
 
+        def _pair_score(s_idx: int, f_idx: int) -> float:
+            ancs = anchors_by_slot[s_idx]
+            id_sim = (sum(_cosine(face_embs[f_idx], a) for a in ancs) / len(ancs)) if ancs else 0.0
+            g_score = 0.0
+            p_male = face_p_males[f_idx]
+            sg = slot_genders[s_idx]
+            if p_male is not None and sg in ("male", "female"):
+                g_prob = p_male if sg == "male" else (1.0 - p_male)
+                g_score = (4.0 * g_prob) if has_mixed_gender else (0.5 * g_prob)
+            return g_score + (0.5 * id_sim if has_mixed_gender else id_sim)
+
         best_assign: list[int | None] | None = None
-        best_score = -1.0
-        if n_slots <= 4 and n_faces <= 6:
+        best_score = -1e9
+        if n_slots <= 4 and n_faces <= 6 and n_slots <= n_faces:
             pool = list(range(n_faces))
-            if n_slots <= n_faces:
-                for perm in itertools.permutations(pool, n_slots):
-                    tot = 0.0
-                    for s_idx, f_idx in enumerate(perm):
-                        ancs = anchors_by_slot[s_idx]
-                        if ancs:
-                            tot += sum(_cosine(face_embs[f_idx], a) for a in ancs) / len(ancs)
-                    if tot > best_score:
-                        best_score = tot
-                        best_assign = list(perm)
+            for perm in itertools.permutations(pool, n_slots):
+                tot = sum(_pair_score(s_idx, f_idx) for s_idx, f_idx in enumerate(perm))
+                if tot > best_score:
+                    best_score = tot
+                    best_assign = list(perm)
+        elif n_faces < n_slots:
+            pairs = sorted(
+                ((_pair_score(s_idx, f_idx), s_idx, f_idx) for s_idx in range(n_slots) for f_idx in range(n_faces)),
+                reverse=True,
+            )
+            out_assign: list[int | None] = [None] * n_slots
+            used_f: set[int] = set()
+            for _val, s_idx, f_idx in pairs:
+                if out_assign[s_idx] is not None or f_idx in used_f:
+                    continue
+                out_assign[s_idx] = f_idx
+                used_f.add(f_idx)
+            best_assign = out_assign
         if best_assign is not None:
             return best_assign
         return _fallback()
