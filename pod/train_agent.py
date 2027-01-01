@@ -627,7 +627,11 @@ class _TrainRunner:
                 with self._lock:
                     self.logs.append("[auto-publish] No checkpoints found to upload.")
                 return
-            targets = ckpts[-3:]
+            min_step = int(total_steps * 0.25) if total_steps > 0 else 0
+            eligible = [ck for ck in ckpts if int(ck.get("step") or 0) >= min_step]
+            if not eligible:
+                eligible = ckpts[-3:]
+            targets = eligible[-8:]
             uploaded: list[dict[str, Any]] = []
             for ck in targets:
                 repo_path = f"{hf_prefix.strip().rstrip('/')}_step{ck['step']}.safetensors".lstrip("/")

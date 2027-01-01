@@ -552,12 +552,102 @@ def start_train_job(
         raise
 
 
+def _delete_hf_private_file(settings: Settings, path_in_repo: str) -> tuple[bool, str | None]:
+    token = settings.hf_token.strip()
+    repo = settings.hf_private_repo.strip()
+    clean_path = path_in_repo.strip().lstrip("/")
+    if not token or not repo or not clean_path:
+        return False, None
+    try:
+        from huggingface_hub import HfApi
+        from huggingface_hub.utils import EntryNotFoundError
+
+        api = HfApi(token=token)
+        try:
+            api.delete_file(
+                path_in_repo=clean_path,
+                repo_id=repo,
+                repo_type="model",
+                commit_message=f"Auto-prune low AdaFace LoRA {Path(clean_path).name}",
+            )
+            return True, None
+        except EntryNotFoundError:
+            return False, None
+    except Exception as exc:
+        msg = str(exc)
+        low = msg.lower()
+        if "404" in low or "not found" in low:
+            return False, None
+        return False, msg[:240]
+
+
+def _select_auto_published_by_adaface(
+    entries: list[dict[str, Any]],
+    likeness: dict[str, Any],
+    expected_sample_counts: dict[int, int],
+    existing_paths: set[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int | None, list[str]]:
+    if not likeness.get("enabled"):
+        return entries, [], None, []
+    best_step = likeness.get("best_step")
+    steps_map = likeness.get("steps") or {}
+    if best_step is None:
+        return entries, [], None, []
+    best_info = steps_map.get(str(int(best_step))) or {}
+    raw_best_score = best_info.get("score")
+    if raw_best_score is None or float(raw_best_score) < 0.42:
+        return entries, [], None, []
+    best_score = float(raw_best_score)
+    best_step_int = int(best_step)
+
+    kept: list[dict[str, Any]] = []
+    pruned: list[dict[str, Any]] = []
+    notes: list[str] = []
+
+    for entry in entries:
+        step = int(entry.get("step") or 0)
+        path = str(entry.get("mirrored_hf_path") or "").strip()
+        if step == best_step_int or path in existing_paths:
+            kept.append(entry)
+            continue
+
+        step_info = steps_map.get(str(step)) or {}
+        per_image = step_info.get("per_image") or []
+        valid_scores = [p["score"] for p in per_image if isinstance(p, dict) and p.get("score") is not None]
+        expected_n = int(expected_sample_counts.get(step, 0))
+        if (
+            (expected_n > 0 and len(per_image) < expected_n)
+            or len(valid_scores) < 2
+            or step_info.get("score") is None
+        ):
+            kept.append(entry)
+            continue
+
+        score = float(step_info["score"])
+        if score < 0.35 or (score < 0.40 and (best_score - score) >= 0.08):
+            pruned.append(entry)
+            notes.append(
+                f"step {step} ({round(score * 100)}% vs đỉnh {round(best_score * 100)}% ở step {best_step_int})"
+            )
+        else:
+            kept.append(entry)
+
+    if not kept and entries:
+        fallback_keep = max(entries, key=lambda e: int(e.get("step") or 0))
+        kept = [fallback_keep]
+        pruned = [e for e in pruned if e is not fallback_keep]
+
+    preferred_step = best_step_int if any(int(e.get("step") or 0) == best_step_int for e in kept) else None
+    return kept, pruned, preferred_step, notes
+
+
 def _register_auto_published_loras(
     settings: Settings,
     job: dict[str, Any],
     auto_pub: dict[str, Any],
     fallback_step: int,
-) -> tuple[int | None, int]:
+    samples: list[dict[str, Any]] | None = None,
+) -> tuple[int | None, int, list[str]]:
     raw_entries = auto_pub.get("all_uploaded")
     entries = (
         [e for e in raw_entries if isinstance(e, dict) and e.get("mirrored_hf_path")]
@@ -571,9 +661,44 @@ def _register_auto_published_loras(
         for r in list_loras(settings.db_path)
         if (r.get("mirrored_hf_path") or "").strip()
     }
-    last_lora_id: int | None = None
-    last_step_num = 0
-    for entry in entries:
+    filter_logs: list[str] = []
+    preferred_step: int | None = None
+    kept_entries = entries
+
+    if (
+        str(job.get("mode") or "character") != "style"
+        and len(entries) > 1
+        and samples
+    ):
+        try:
+            from backend.services.face_likeness import score_train_job_likeness
+
+            expected_sample_counts = {
+                int(g.get("step") or 0): len(g.get("images") or [])
+                for g in samples
+            }
+            likeness = score_train_job_likeness(settings.db_path, {**job, "samples": samples})
+            kept_entries, pruned_entries, preferred_step, notes = _select_auto_published_by_adaface(
+                entries,
+                likeness,
+                expected_sample_counts,
+                set(existing_by_path.keys()),
+            )
+            for entry, note in zip(pruned_entries, notes):
+                path = str(entry["mirrored_hf_path"]).strip()
+                deleted, err = _delete_hf_private_file(settings, path)
+                if deleted:
+                    filter_logs.append(f"[adaface-filter] Auto-deleted low checkpoint: {note}")
+                elif err:
+                    filter_logs.append(f"[adaface-filter] Skipped delete ({err}): {note}")
+                else:
+                    filter_logs.append(f"[adaface-filter] Pruned (already absent on HF): {note}")
+        except Exception as exc:
+            filter_logs.append(f"[adaface-filter] Scoring skipped: {str(exc)[:160]}")
+
+    selected_lora_id: int | None = None
+    selected_step_num = 0
+    for entry in kept_entries:
         uploaded_path = str(entry["mirrored_hf_path"]).strip()
         step_num = int(entry.get("step") or fallback_step or job.get("steps") or 0)
         if uploaded_path in existing_by_path:
@@ -595,10 +720,13 @@ def _register_auto_published_loras(
                 },
             )
             existing_by_path[uploaded_path] = lora
-        if step_num >= last_step_num:
-            last_step_num = step_num
-            last_lora_id = int(lora["id"])
-    return last_lora_id, last_step_num
+        if preferred_step is not None and step_num == preferred_step:
+            selected_step_num = step_num
+            selected_lora_id = int(lora["id"])
+        elif selected_step_num != preferred_step and step_num >= selected_step_num:
+            selected_step_num = step_num
+            selected_lora_id = int(lora["id"])
+    return selected_lora_id, selected_step_num, filter_logs
 
 
 def _fetch_hf_run_meta(settings: Settings, job_id: str) -> dict[str, Any] | None:
@@ -675,12 +803,15 @@ def sync_train_job_from_hf(settings: Settings, job: dict[str, Any]) -> dict[str,
         updates["finished_at"] = utc_now_iso()
     auto_pub = meta.get("auto_published")
     if isinstance(auto_pub, dict) and auto_pub.get("mirrored_hf_path"):
-        last_lora_id, last_step_num = _register_auto_published_loras(
+        last_lora_id, last_step_num, filter_logs = _register_auto_published_loras(
             settings,
             job,
             auto_pub,
             int(meta.get("current_step") or job.get("steps") or 0),
+            samples=updates["samples"],
         )
+        if filter_logs:
+            updates["logs_tail"] = list(updates.get("logs_tail") or []) + filter_logs
         if last_lora_id is not None:
             updates["saved_lora_id"] = last_lora_id
             updates["saved_step"] = last_step_num
@@ -756,12 +887,15 @@ def poll_train_job(
                     updates["finished_at"] = utc_now_iso()
                 auto_pub = st.get("auto_published")
                 if isinstance(auto_pub, dict) and auto_pub.get("mirrored_hf_path"):
-                    last_lora_id, last_step_num = _register_auto_published_loras(
+                    last_lora_id, last_step_num, filter_logs = _register_auto_published_loras(
                         settings,
                         job,
                         auto_pub,
                         int(st.get("current_step") or job.get("steps") or 0),
+                        samples=updates["samples"],
                     )
+                    if filter_logs:
+                        updates["logs_tail"] = list(updates.get("logs_tail") or []) + filter_logs
                     if last_lora_id is not None:
                         updates["saved_lora_id"] = last_lora_id
                         updates["saved_step"] = last_step_num

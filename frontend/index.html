@@ -6419,7 +6419,12 @@
         const ck = ckpts.find((c) => Number(c.step) === step);
         const sg = sampleGroups.find((s) => Number(s.step) === step);
         const imgs = sg?.images || [];
-        const isSaved = job.saved_step === step && job.saved_lora_id != null;
+        const expectedPath = `loras/${job.lora_name}_step${step}.safetensors`.toLowerCase();
+        const inSavedLoras = (state.loras || []).some((l) => {
+          const p = String(l.mirrored_hf_path || l.hf_filename || "").trim().toLowerCase();
+          return p === expectedPath || p.endsWith("/" + expectedPath);
+        });
+        const isSaved = (job.saved_step === step && job.saved_lora_id != null) || inSavedLoras;
         const isLatest = step === maxCkptStep;
         let actionHtml = `<span class="dim" style="font-size:11.5px;">Chưa lưu file</span>`;
         if (isSaved) {

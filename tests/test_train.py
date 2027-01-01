@@ -952,3 +952,160 @@ def test_sample_prompts_adapt_to_subject_gender() -> None:
         dataset_dir="/tmp/ds",
         image_count=20,
     )["prompts"]
+
+
+def test_try_auto_publish_uploads_eligible_milestones_capped_at_8(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(train_agent, "TRAIN_WORKSPACE", tmp_path)
+    agent = train_agent._TrainRunner()
+    agent.steps_per_epoch = 20
+    uploaded_steps: list[int] = []
+
+    fake_ckpts = [
+        {"filename": f"run_step{s}.safetensors", "step": s, "size_bytes": 100}
+        for s in (100, 200, 300, 400, 500, 600, 800, 1000, 1200, 1400, 1600, 1800, 2000)
+    ]
+    monkeypatch.setattr(train_agent, "scan_checkpoints", lambda run_dir, total_steps, steps_per_epoch=0: fake_ckpts)
+    monkeypatch.setattr(
+        train_agent,
+        "_upload_checkpoint_to_hf",
+        lambda run_name, fname, repo_path: (
+            uploaded_steps.append(int(repo_path.split("_step")[1].split(".")[0]))
+            or {"mirrored_hf_path": repo_path, "sha256": "abc", "size_bytes": 100}
+        ),
+    )
+
+    agent._try_auto_publish("run", 2000, "loras/run")
+    # Eligible >= 500 (25% of 2000): 9 milestones -> capped at last 8
+    assert uploaded_steps == [600, 800, 1000, 1200, 1400, 1600, 1800, 2000]
+
+    # Fallback to last 3 when none meet 25%
+    uploaded_steps.clear()
+    early_ckpts = [
+        {"filename": f"run_step{s}.safetensors", "step": s, "size_bytes": 100}
+        for s in (100, 200, 300, 400)
+    ]
+    monkeypatch.setattr(train_agent, "scan_checkpoints", lambda run_dir, total_steps, steps_per_epoch=0: early_ckpts)
+    agent._try_auto_publish("run", 2000, "loras/run")
+    assert uploaded_steps == [200, 300, 400]
+
+
+def test_register_auto_published_loras_conservative_adaface_pruning(tmp_path: Path, monkeypatch) -> None:
+    import backend.services.face_likeness as fl
+    import backend.services.train_service as ts
+
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+
+    # Pre-existing LoRA path must NEVER be deleted even if score is low
+    existing_path = "loras/duy_moss_step400.safetensors"
+    from backend.db import create_lora
+
+    create_lora(
+        s.db_path,
+        {
+            "name": "duy_moss (step 400)",
+            "base_model": "MOSS Image",
+            "source": "hf_private",
+            "hf_repo_id": s.hf_private_repo,
+            "hf_filename": existing_path,
+            "filename": "duy_moss_step400.safetensors",
+            "trigger_words": ["tdduy"],
+            "mirrored_hf_path": existing_path,
+        },
+    )
+
+    job = {
+        "id": "tr_ada_1",
+        "lora_name": "duy_moss",
+        "trigger_word": "tdduy",
+        "mode": "character",
+        "steps": 1500,
+    }
+    steps = [400, 500, 750, 1000, 1250, 1500, 1750]
+    entries = [
+        {"filename": f"duy_moss_step{st}.safetensors", "step": st, "mirrored_hf_path": f"loras/duy_moss_step{st}.safetensors", "size_bytes": 100, "sha256": f"h{st}"}
+        for st in steps
+    ]
+    samples = [
+        {"step": st, "images": [{"filename": f"s{st}_{i}.png", "prompt_idx": i} for i in range(3)]}
+        for st in steps
+    ]
+
+    deleted_paths: list[str] = []
+    monkeypatch.setattr(
+        ts,
+        "_delete_hf_private_file",
+        lambda settings, path: (deleted_paths.append(path) or (True, None)),
+    )
+
+    def _per_img(score: float, valid: int = 3) -> list[dict[str, Any]]:
+        return [{"score": score if i < valid else None} for i in range(3)]
+
+    fake_likeness = {
+        "enabled": True,
+        "best_step": 1250,
+        "steps": {
+            "400": {"score": 0.25, "per_image": _per_img(0.25, 3)},   # pre-existing in DB -> keep
+            "500": {"score": 0.31, "per_image": _per_img(0.31, 3)},   # < 0.35 -> prune
+            "750": {"score": 0.38, "per_image": _per_img(0.38, 3)},   # < 0.40 & gap 0.12 -> prune
+            "1000": {"score": 0.43, "per_image": _per_img(0.43, 3)},  # viable -> keep
+            "1250": {"score": 0.50, "per_image": _per_img(0.50, 3)},  # best -> keep
+            "1500": {"score": 0.46, "per_image": _per_img(0.46, 3)},  # viable -> keep
+            "1750": {"score": 0.25, "per_image": _per_img(0.25, 1)},  # only 1/3 faces -> guard keep
+        },
+    }
+    monkeypatch.setattr(fl, "score_train_job_likeness", lambda db_path, j: fake_likeness)
+
+    lora_id, saved_step, logs = ts._register_auto_published_loras(
+        s, job, {**entries[-1], "all_uploaded": entries}, 1750, samples=samples
+    )
+    assert lora_id is not None
+    assert saved_step == 1250
+    assert set(deleted_paths) == {
+        "loras/duy_moss_step500.safetensors",
+        "loras/duy_moss_step750.safetensors",
+    }
+    assert len(logs) == 2
+    saved_files = {l["filename"] for l in list_loras(s.db_path)}
+    assert "duy_moss_step500.safetensors" not in saved_files
+    assert "duy_moss_step750.safetensors" not in saved_files
+    assert {
+        "duy_moss_step400.safetensors",
+        "duy_moss_step1000.safetensors",
+        "duy_moss_step1250.safetensors",
+        "duy_moss_step1500.safetensors",
+        "duy_moss_step1750.safetensors",
+    }.issubset(saved_files)
+
+    # Guard: prune nothing when best_score < 0.42
+    deleted_paths.clear()
+    weak_likeness = {
+        "enabled": True,
+        "best_step": 1000,
+        "steps": {
+            "500": {"score": 0.28, "per_image": _per_img(0.28, 3)},
+            "1000": {"score": 0.39, "per_image": _per_img(0.39, 3)},
+        },
+    }
+    monkeypatch.setattr(fl, "score_train_job_likeness", lambda db_path, j: weak_likeness)
+    e2 = [
+        {"filename": "weak_step500.safetensors", "step": 500, "mirrored_hf_path": "loras/weak_step500.safetensors"},
+        {"filename": "weak_step1000.safetensors", "step": 1000, "mirrored_hf_path": "loras/weak_step1000.safetensors"},
+    ]
+    s2 = [{"step": 500, "images": [{"filename": "a.png"}] * 3}, {"step": 1000, "images": [{"filename": "b.png"}] * 3}]
+    ts._register_auto_published_loras(
+        s, {**job, "lora_name": "weak"}, {**e2[-1], "all_uploaded": e2}, 1000, samples=s2
+    )
+    assert deleted_paths == []
+
+    # Guard: prune nothing for style mode
+    deleted_paths.clear()
+    monkeypatch.setattr(fl, "score_train_job_likeness", lambda db_path, j: fake_likeness)
+    e3 = [
+        {"filename": "st_step500.safetensors", "step": 500, "mirrored_hf_path": "loras/st_step500.safetensors"},
+        {"filename": "st_step1250.safetensors", "step": 1250, "mirrored_hf_path": "loras/st_step1250.safetensors"},
+    ]
+    ts._register_auto_published_loras(
+        s, {**job, "lora_name": "st", "mode": "style"}, {**e3[-1], "all_uploaded": e3}, 1250, samples=samples
+    )
+    assert deleted_paths == []
