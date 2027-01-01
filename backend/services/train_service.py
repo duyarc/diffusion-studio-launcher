@@ -846,6 +846,7 @@ def poll_train_job(
     job_id: str,
     *,
     agent_transport: httpx.BaseTransport | None = None,
+    runpod_client: RunPodClient | None = None,
 ) -> dict[str, Any]:
     job = get_train_job(settings.db_path, job_id)
     if not job:
@@ -902,8 +903,27 @@ def poll_train_job(
                         updates["saved_lora_id"] = last_lora_id
                         updates["saved_step"] = last_step_num
                 job = update_train_job(settings.db_path, job_id, **updates) or job
-                logs_tail = list(st.get("logs_tail") or [])
+                logs_tail = list(updates.get("logs_tail") or [])
                 elapsed_s = float(st.get("elapsed_s") or elapsed_s)
+                if (
+                    remote_status == "completed"
+                    and isinstance(auto_pub, dict)
+                    and auto_pub.get("mirrored_hf_path")
+                    and updates.get("saved_lora_id") is not None
+                    and sess.get("status") not in ("terminated", "stopped")
+                ):
+                    try:
+                        terminate_pod_session(
+                            settings,
+                            sess["pod_id"],
+                            runpod_client=runpod_client,
+                        )
+                        sess = get_pod_session(settings.db_path, job["pod_id"]) or sess
+                        stop_line = "[auto-stop] Terminated train pod after HF sync completed"
+                        logs_tail = list(logs_tail) + [stop_line]
+                        job = update_train_job(settings.db_path, job_id, logs_tail=logs_tail) or job
+                    except Exception:
+                        pass
         except Exception:
             pass
 

@@ -752,10 +752,19 @@ def test_poll_train_job_registers_cloud_auto_published_lora(tmp_path: Path) -> N
             )
         return httpx.Response(404)
 
-    polled = poll_train_job(s, "tr_cloud", agent_transport=httpx.MockTransport(agent_handler))
+    rp = _FakeRunPodClient()
+    polled = poll_train_job(
+        s,
+        "tr_cloud",
+        agent_transport=httpx.MockTransport(agent_handler),
+        runpod_client=rp,  # type: ignore[arg-type]
+    )
     assert polled["status"] == "completed"
     assert polled["saved_step"] == 1500
     assert polled["saved_lora_id"] is not None
+    assert rp.terminated == ["pod_cloud"]
+    assert polled["pod_stage"] == "terminated"
+    assert any("[auto-stop]" in line for line in polled["logs_tail"])
     loras = list_loras(s.db_path)
     assert len(loras) == 3
     assert {l["filename"] for l in loras} == {
@@ -763,6 +772,76 @@ def test_poll_train_job_registers_cloud_auto_published_lora(tmp_path: Path) -> N
         "trieudang_moss_step1250.safetensors",
         "trieudang_moss_step1500.safetensors",
     }
+
+
+def test_poll_train_job_keeps_pod_alive_without_hf_auto_publish(tmp_path: Path) -> None:
+    from backend.db import get_pod_template
+
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    tpl = get_pod_template(s.db_path, "tpl-train-moss")
+    assert tpl is not None and tpl["idle_terminate_minutes"] == 2
+
+    now = utc_now_iso()
+    create_pod_session(
+        s.db_path,
+        {
+            "pod_id": "pod_no_pub",
+            "name": "tpl-train-moss",
+            "gpu_id": "NVIDIA A40",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.59,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "agent_token": "tok_np",
+            "comfy_url": "https://pod_no_pub-8188.proxy.runpod.net",
+            "agent_url": "https://pod_no_pub-8189.proxy.runpod.net",
+            "status": "ready",
+            "disk_gb": 60,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 2,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+    create_train_job(
+        s.db_path,
+        {
+            "id": "tr_no_pub",
+            "dataset_id": "ds_np",
+            "dataset_name": "DS",
+            "trigger_word": "tdduy",
+            "lora_name": "duy_moss",
+            "pod_id": "pod_no_pub",
+            "status": "running",
+        },
+    )
+
+    def agent_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/train/status":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "completed",
+                    "current_step": 1200,
+                    "total_steps": 1200,
+                    "checkpoints": [],
+                    "samples": [],
+                    "auto_published": None,
+                },
+            )
+        return httpx.Response(404)
+
+    rp = _FakeRunPodClient()
+    polled = poll_train_job(
+        s,
+        "tr_no_pub",
+        agent_transport=httpx.MockTransport(agent_handler),
+        runpod_client=rp,  # type: ignore[arg-type]
+    )
+    assert polled["status"] == "completed"
+    assert rp.terminated == []
+    assert polled["pod_stage"] == "ready"
 
 
 def test_delete_lora_cleans_hf_private_file(tmp_path: Path, monkeypatch: Any) -> None:

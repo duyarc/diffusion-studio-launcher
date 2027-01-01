@@ -238,7 +238,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "cloud": "SECURE",
         "disk_gb": 75,
         "auto_stop_minutes": 120,
-        "idle_terminate_minutes": 10,
+        "idle_terminate_minutes": 2,
         "auto_fallback": True,
         "max_fallback_price_usd": 0.90,
         "mirror_to_hf_private": True,
@@ -615,9 +615,17 @@ def init_db(db_path: Path) -> None:
         conn.execute(
             """
             UPDATE pod_templates
-            SET auto_stop_minutes = 120, idle_terminate_minutes = 10
+            SET auto_stop_minutes = 120, idle_terminate_minutes = 2
             WHERE id = 'tpl-train-moss' AND is_builtin = 1
               AND auto_stop_minutes = 60
+            """
+        )
+        conn.execute(
+            """
+            UPDATE pod_templates
+            SET idle_terminate_minutes = 2
+            WHERE id = 'tpl-train-moss' AND is_builtin = 1
+              AND idle_terminate_minutes = 10
             """
         )
         conn.execute(

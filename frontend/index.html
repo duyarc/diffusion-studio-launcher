@@ -2820,6 +2820,7 @@
       remotePods: [],
       activePodId: null,
       activePodStage: null,
+      lastMultiPodSyncTs: 0,
       pendingAutoGen: null,
       pendingRegen: null,
       regenJob: null,
@@ -3396,12 +3397,26 @@
       return full;
     }
 
+    function inferPodRole(name, presetName) {
+      const n = String(name || "");
+      if (/train/i.test(n)) return "Train";
+      if (/krita/i.test(n)) return "Krita";
+      if (/dataset|klein/i.test(n)) return "Dataset";
+      return "Studio";
+    }
+
     function getActivePodsList() {
       const byId = new Map();
+      const deadSessionIds = new Set();
       for (const s of state.sessions || []) {
-        if (!s?.pod_id || ["terminated", "stopped", "error"].includes(s.status)) continue;
+        if (!s?.pod_id) continue;
+        if (["terminated", "stopped", "error"].includes(s.status)) {
+          deadSessionIds.add(s.pod_id);
+          continue;
+        }
         byId.set(s.pod_id, {
           pod_id: s.pod_id,
+          role: inferPodRole(s.name, s.preset_name),
           name: formatPodDisplayName(s.name, s.preset_name),
           gpu: shortGpu(s.gpu_id),
           rate: Number(s.hourly_rate_usd || 0),
@@ -3410,9 +3425,11 @@
       }
       for (const p of state.remotePods || []) {
         if (!p?.pod_id || ["EXITED", "STOPPED", "TERMINATED", "DELETED"].includes(p.status)) continue;
+        if (deadSessionIds.has(p.pod_id)) continue;
         if (!byId.has(p.pod_id)) {
           byId.set(p.pod_id, {
             pod_id: p.pod_id,
+            role: inferPodRole(p.name, null),
             name: formatPodDisplayName(p.name, null),
             gpu: shortGpu(p.gpu_id),
             rate: Number(p.cost_per_hr || 0),
@@ -3437,7 +3454,10 @@
         <div style="font-weight:600;margin-bottom:6px;">Cảnh báo: đang có ${pods.length} Pod cùng chạy!</div>
         ${pods.map((p) => `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;font-size:12px;">
-            <span class="mono" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.pod_id)} · ${esc(p.gpu)}${p.rate ? ` ($${p.rate.toFixed(2)}/h)` : ""}</span>
+            <span class="mono" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;">
+              <span style="padding:1px 6px;border-radius:999px;border:1px solid currentColor;font-size:10.5px;font-weight:600;font-family:inherit;flex-shrink:0;">${esc(p.role || "Studio")}</span>
+              <span>${esc(p.pod_id)} · ${esc(p.gpu)}${p.rate ? ` ($${p.rate.toFixed(2)}/h)` : ""}</span>
+            </span>
             <button type="button" class="btn-danger-ghost btn-sm" style="padding:2px 8px;font-size:11px;flex-shrink:0;" onclick="terminatePodById('${esc(p.pod_id)}')">Dừng</button>
           </div>
         `).join("")}
@@ -3529,6 +3549,10 @@
       try {
         const live = await api(`/api/pods/${encodeURIComponent(state.activePodId)}/status`);
         updateTopBarPod(live);
+        if (getActivePodsList().length > 1 && Date.now() - (state.lastMultiPodSyncTs || 0) >= 12000) {
+          state.lastMultiPodSyncTs = Date.now();
+          loadAllPods().catch(() => {});
+        }
         renderStageStepper(live.stage);
         $("dr-subtitle").textContent = `${live.session.pod_id} · ${shortGpu(live.session.gpu_id)} (${live.session.cloud})`;
         $("m-elapsed").textContent = fmtDuration(live.elapsed_seconds);
@@ -6286,7 +6310,10 @@
         renderTrainView();
         if (!["uploading", "running"].includes(job.status)) {
           stopTrainPolling();
-          await Promise.all([loadTrainJobs(), loadLoras()]);
+          await Promise.all([loadTrainJobs(), loadLoras(), loadAllPods()]);
+          if (job.pod_stage === "terminated" || job.status === "completed") {
+            pollActivePod();
+          }
           if (job.status === "completed") {
             notifyTabDone("done", "Train xong");
             showToast("Đã train xong LoRA! Chọn mốc đẹp nhất và bấm Lưu mốc.");
