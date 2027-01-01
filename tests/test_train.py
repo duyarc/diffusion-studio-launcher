@@ -898,3 +898,57 @@ def test_poll_train_job_offline_syncs_samples_and_loras_from_hf(tmp_path: Path, 
     }
     local_sample = get_train_sample_path(s, "tr_travel", "1800__000001500_0.jpg")
     assert local_sample.read_bytes() == sample_bytes
+
+
+def test_sample_prompts_adapt_to_subject_gender() -> None:
+    for sc in ("man", "young man"):
+        cfg = build_moss_fizgig_config(
+            run_name="duy_moss",
+            trigger_word="tdduy",
+            subject_class=sc,
+            dataset_dir="/tmp/ds",
+            image_count=20,
+        )
+        prompts = cfg["prompts"]
+        assert len(prompts) == 3
+        assert all(f"tdduy, {sc}" in p for p in prompts)
+        joined = " ".join(prompts)
+        assert "t-shirt" in joined and "button-down" in joined and "sneakers" in joined
+        for bad in ("blouse", "square-neck", "high-waisted"):
+            assert bad not in joined
+
+    female_cfg = build_moss_fizgig_config(
+        run_name="trieudang_moss",
+        trigger_word="trieudang",
+        subject_class="young woman",
+        dataset_dir="/tmp/ds",
+        image_count=20,
+    )
+    female_joined = " ".join(female_cfg["prompts"])
+    assert "blouse" in female_joined and "square-neck" in female_joined
+
+    neutral_cfg = build_moss_fizgig_config(
+        run_name="neutral_moss",
+        trigger_word="ohwx",
+        subject_class="",
+        dataset_dir="/tmp/ds",
+        image_count=20,
+    )
+    neutral_joined = " ".join(neutral_cfg["prompts"])
+    assert "blouse" not in neutral_joined and "square-neck" not in neutral_joined
+
+    yaml_cfg = yaml.safe_load(
+        build_moss_aitoolkit_yaml(
+            run_name="duy_moss",
+            trigger_word="tdduy",
+            subject_class="man",
+            dataset_dir="/tmp/ds",
+        )
+    )
+    assert yaml_cfg["config"]["process"][0]["sample"]["prompts"] == build_moss_fizgig_config(
+        run_name="duy_moss",
+        trigger_word="tdduy",
+        subject_class="man",
+        dataset_dir="/tmp/ds",
+        image_count=20,
+    )["prompts"]

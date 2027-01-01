@@ -52,6 +52,45 @@ def train_samples_dir(db_path: Path, job_id: str) -> Path:
     return d
 
 
+def _detect_subject_gender(subject_class: str) -> str:
+    tokens = set(re.findall(r"[a-z]+", (subject_class or "").lower()))
+    if tokens & {"woman", "women", "female", "girl", "lady", "mother", "bride"}:
+        return "female"
+    if tokens & {"man", "men", "male", "boy", "guy", "gentleman", "father", "groom"}:
+        return "male"
+    return "neutral"
+
+
+def _build_sample_prompts(trigger_word: str, subject_class: str, mode: str) -> list[str]:
+    tw = (trigger_word or "ohwx").strip()
+    sc = (subject_class or "").strip()
+    char_prefix = f"{tw}, {sc}" if sc else tw
+    if mode == "style":
+        return [
+            f"{tw}, cozy sunlit coffee shop interior with wooden tables and warm light",
+            f"{tw}, portrait of a young woman standing on a rainy city street at dusk",
+            f"{tw}, scenic mountain lake at golden hour, dramatic reflections",
+        ]
+    gender = _detect_subject_gender(sc)
+    if gender == "female":
+        return [
+            f"{char_prefix}, close-up editorial portrait looking directly at camera, calm natural gaze with subtle closed-mouth smile, wearing a white V-neck blouse with slightly open neckline, soft window daylight, clean neutral wall background, photorealistic",
+            f"{char_prefix}, medium shot at three-quarter angle in a sunlit cafe, wearing a relaxed white linen button-up shirt with top buttons casually unbuttoned showing a subtle open neckline, natural soft expression, shallow depth of field, photorealistic",
+            f"{char_prefix}, full body shot standing outdoors on a quiet sunlit city street, wearing a fitted white square-neck top with subtle low neckline and high-waisted light blue jeans, soft golden hour light, natural candid pose, photorealistic",
+        ]
+    if gender == "male":
+        return [
+            f"{char_prefix}, close-up editorial portrait looking directly at camera, calm confident natural gaze, wearing a clean crew-neck white cotton t-shirt, soft window daylight, clean neutral wall background, photorealistic",
+            f"{char_prefix}, medium shot at three-quarter angle in a sunlit cafe, wearing a relaxed white linen button-down shirt with top collar button open, natural expression, shallow depth of field, photorealistic",
+            f"{char_prefix}, full body shot standing outdoors on a quiet sunlit city street, wearing a fitted white cotton t-shirt and straight-leg dark blue jeans with clean sneakers, soft golden hour light, natural candid pose, photorealistic",
+        ]
+    return [
+        f"{char_prefix}, close-up editorial portrait looking directly at camera, calm natural gaze, wearing a clean crew-neck white cotton t-shirt, soft window daylight, clean neutral wall background, photorealistic",
+        f"{char_prefix}, medium shot at three-quarter angle in a sunlit cafe, wearing a relaxed white linen button-up shirt, natural expression, shallow depth of field, photorealistic",
+        f"{char_prefix}, full body shot standing outdoors on a quiet sunlit city street, wearing a simple white t-shirt and relaxed blue jeans, soft golden hour light, natural candid pose, photorealistic",
+    ]
+
+
 def build_moss_aitoolkit_yaml(
     *,
     run_name: str,
@@ -71,20 +110,7 @@ def build_moss_aitoolkit_yaml(
 ) -> str:
     """Build verified ostris/ai-toolkit YAML config for arch=moss_image."""
     tw = (trigger_word or "ohwx").strip()
-    sc = (subject_class or "").strip()
-    char_prefix = f"{tw}, {sc}" if sc else tw
-    if mode == "style":
-        prompts = [
-            f"{tw}, cozy sunlit coffee shop interior with wooden tables and warm light",
-            f"{tw}, portrait of a young woman standing on a rainy city street at dusk",
-            f"{tw}, scenic mountain lake at golden hour, dramatic reflections",
-        ]
-    else:
-        prompts = [
-            f"{char_prefix}, close-up editorial portrait looking directly at camera, calm natural gaze with subtle closed-mouth smile, wearing a white V-neck blouse with slightly open neckline, soft window daylight, clean neutral wall background, photorealistic",
-            f"{char_prefix}, medium shot at three-quarter angle in a sunlit cafe, wearing a relaxed white linen button-up shirt with top buttons casually unbuttoned showing a subtle open neckline, natural soft expression, shallow depth of field, photorealistic",
-            f"{char_prefix}, full body shot standing outdoors on a quiet sunlit city street, wearing a fitted white square-neck top with subtle low neckline and high-waisted light blue jeans, soft golden hour light, natural candid pose, photorealistic",
-        ]
+    prompts = _build_sample_prompts(tw, subject_class, mode)
 
     model_cfg: dict[str, Any] = {
         "name_or_path": base_model_id,
@@ -213,21 +239,7 @@ def build_moss_fizgig_config(
     subject_class: str = "",
 ) -> dict[str, Any]:
     """Build verified Fizgig headless CLI config for MOSS-Image LoRA training."""
-    tw = (trigger_word or "ohwx").strip()
-    sc = (subject_class or "").strip()
-    char_prefix = f"{tw}, {sc}" if sc else tw
-    if mode == "style":
-        prompts = [
-            f"{tw}, cozy sunlit coffee shop interior with wooden tables and warm light",
-            f"{tw}, portrait of a young woman standing on a rainy city street at dusk",
-            f"{tw}, scenic mountain lake at golden hour, dramatic reflections",
-        ]
-    else:
-        prompts = [
-            f"{char_prefix}, close-up editorial portrait looking directly at camera, calm natural gaze with subtle closed-mouth smile, wearing a white V-neck blouse with slightly open neckline, soft window daylight, clean neutral wall background, photorealistic",
-            f"{char_prefix}, medium shot at three-quarter angle in a sunlit cafe, wearing a relaxed white linen button-up shirt with top buttons casually unbuttoned showing a subtle open neckline, natural soft expression, shallow depth of field, photorealistic",
-            f"{char_prefix}, full body shot standing outdoors on a quiet sunlit city street, wearing a fitted white square-neck top with subtle low neckline and high-waisted light blue jeans, soft golden hour light, natural candid pose, photorealistic",
-        ]
+    prompts = _build_sample_prompts(trigger_word, subject_class, mode)
 
     num_images = max(1, int(image_count or 1))
     raw_max_epochs = max(10, min(150, round(int(steps) / num_images)))
