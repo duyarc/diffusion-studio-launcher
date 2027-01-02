@@ -409,7 +409,7 @@ def test_studio_hires_preserves_loras_and_creates_new_image(tmp_path: Path) -> N
         app.dependency_overrides.clear()
 
 
-def test_two_char_helpers_and_pipeline_and_pro4000_default(tmp_path: Path, monkeypatch) -> None:
+def test_two_char_helpers_and_pipeline_and_pro4500_default(tmp_path: Path, monkeypatch) -> None:
     import io
     import json
     from PIL import Image
@@ -422,9 +422,9 @@ def test_two_char_helpers_and_pipeline_and_pro4000_default(tmp_path: Path, monke
 
     tpl = get_pod_template(s.db_path, "tpl-studio-moss")
     assert tpl is not None
-    assert tpl["gpu_id"] == "NVIDIA RTX PRO 4000 Blackwell"
+    assert tpl["gpu_id"] == "NVIDIA RTX PRO 4500 Blackwell"
     assert tpl["cloud"] == "SECURE"
-    assert float(tpl["max_fallback_price_usd"]) <= 0.65
+    assert float(tpl["max_fallback_price_usd"]) == 0.75
 
     # Helper tests: rewrite, crop, composite
     profiles = [
@@ -968,3 +968,39 @@ def test_pass1_cache_lifecycle_and_redraw(tmp_path: Path, monkeypatch) -> None:
     # Removing original studio image also removes hidden Pass 1 cache file
     assert remove_studio_image(s, created["id"]) is True
     assert not p1_path.exists()
+
+
+def test_runpod_hourly_rate_extraction_and_blackwell_table(tmp_path: Path) -> None:
+    from backend.models import PodLaunchRequest
+    from backend.services.pod_orchestrator import launch_pod_session
+    from backend.services.runpod_client import RunPodClient, estimate_hourly_rate, extract_pod_hourly_rate
+
+    assert extract_pod_hourly_rate({"cost": 0.57}) == 0.57
+    assert extract_pod_hourly_rate({"costPerHr": 0.72}) == 0.72
+    assert extract_pod_hourly_rate({"cost_per_hr": 0.58}) == 0.58
+    assert extract_pod_hourly_rate({"cost": 0}) is None
+    assert extract_pod_hourly_rate(None) is None
+    assert estimate_hourly_rate("NVIDIA RTX PRO 4000 Blackwell", "SECURE") == 0.57
+    assert estimate_hourly_rate("NVIDIA RTX PRO 4500 Blackwell", "SECURE") == 0.72
+
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+
+    def fake_runpod(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST" and req.url.path == "/v2/pods":
+            return httpx.Response(
+                200,
+                json={"id": "pod_rate_1", "desiredStatus": "RUNNING", "cost": 0.58},
+            )
+        return httpx.Response(404)
+
+    session = launch_pod_session(
+        s,
+        PodLaunchRequest(
+            preset_id="moss-image-sft-int8",
+            gpu_id="NVIDIA RTX PRO 4000 Blackwell",
+            cloud="SECURE",
+        ),
+        runpod_client=RunPodClient("fake_key", transport=httpx.MockTransport(fake_runpod)),
+    )
+    assert session["hourly_rate_usd"] == 0.58

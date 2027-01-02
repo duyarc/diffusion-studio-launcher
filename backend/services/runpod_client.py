@@ -12,8 +12,12 @@ GPU_HOURLY_RATES: dict[str, dict[str, float]] = {
     "NVIDIA GeForce RTX 4090": {"COMMUNITY": 0.34, "SECURE": 0.89},
     "NVIDIA A40": {"COMMUNITY": 0.39, "SECURE": 0.59},
     "NVIDIA RTX A6000": {"COMMUNITY": 0.49, "SECURE": 0.79},
-    "NVIDIA L40S": {"COMMUNITY": 0.79, "SECURE": 1.14},
+    "NVIDIA RTX PRO 4000 Blackwell": {"COMMUNITY": 0.44, "SECURE": 0.57},
+    "NVIDIA RTX PRO 4500 Blackwell": {"COMMUNITY": 0.58, "SECURE": 0.72},
+    "NVIDIA RTX PRO 4500 Blackwell Server Edition": {"COMMUNITY": 0.58, "SECURE": 0.72},
+    "NVIDIA L40S": {"COMMUNITY": 0.79, "SECURE": 1.09},
     "NVIDIA A100 80GB PCIe": {"COMMUNITY": 1.19, "SECURE": 1.64},
+    "NVIDIA GeForce RTX 5090": {"COMMUNITY": 0.99, "SECURE": 1.39},
     "NVIDIA L4": {"COMMUNITY": 0.32, "SECURE": 0.44},
 }
 
@@ -59,6 +63,23 @@ def estimate_hourly_rate(gpu_id: str, cloud: str) -> float:
     return rates.get(tier, rates.get("COMMUNITY", 0.50))
 
 
+def extract_pod_hourly_rate(pod: dict[str, Any] | None) -> float | None:
+    """Extract RunPod's actual billed hourly rate from a REST v2 pod payload."""
+    if not isinstance(pod, dict):
+        return None
+    for key in ("cost", "costPerHr", "cost_per_hr"):
+        val = pod.get(key)
+        if val is None or isinstance(val, bool):
+            continue
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            continue
+        if num > 0:
+            return round(num, 4)
+    return None
+
+
 def build_proxy_urls(pod_id: str) -> tuple[str, str]:
     clean_id = str(pod_id).strip()
     return (
@@ -88,8 +109,12 @@ def _static_gpu_fallback(min_vram_gb: int) -> list[dict[str, Any]]:
         "NVIDIA GeForce RTX 4090": 24,
         "NVIDIA A40": 48,
         "NVIDIA RTX A6000": 48,
+        "NVIDIA RTX PRO 4000 Blackwell": 24,
+        "NVIDIA RTX PRO 4500 Blackwell": 32,
+        "NVIDIA RTX PRO 4500 Blackwell Server Edition": 32,
         "NVIDIA L40S": 48,
         "NVIDIA A100 80GB PCIe": 80,
+        "NVIDIA GeForce RTX 5090": 32,
         "NVIDIA L4": 24,
     }
     for gpu_id, rates in GPU_HOURLY_RATES.items():

@@ -34,6 +34,7 @@ from backend.services.runpod_client import (
     RunPodError,
     build_proxy_urls,
     estimate_hourly_rate,
+    extract_pod_hourly_rate,
     fetch_available_gpus,
     is_gpu_unavailable_error,
 )
@@ -714,6 +715,10 @@ def launch_pod_session(
         if not pod_id:
             raise RuntimeError(f"RunPod did not return a pod id: {created}")
 
+        api_rate = extract_pod_hourly_rate(created)
+        if api_rate is not None:
+            chosen_rate = api_rate
+
         comfy_url, agent_url = build_proxy_urls(pod_id)
         now_iso = now_dt.isoformat()
         session = create_pod_session(
@@ -786,6 +791,10 @@ def get_pod_live_status(
             rp = client.get_pod(pod_id)
             runpod_status = str(rp.get("desiredStatus") or rp.get("status") or "").upper() or None
             restart_count = int((rp.get("restarts") or {}).get("count") or 0)
+            api_rate = extract_pod_hourly_rate(rp)
+            if api_rate is not None and abs(api_rate - float(session.get("hourly_rate_usd") or 0.0)) > 0.005:
+                update_pod_session(settings.db_path, pod_id, hourly_rate_usd=api_rate)
+                session["hourly_rate_usd"] = api_rate
         except Exception as exc:
             error_msg = str(exc)
 
