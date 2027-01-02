@@ -2999,7 +2999,7 @@
   </div>
 
   <!-- Region Brush Mask Modal -->
-  <div id="brush-modal-overlay" class="overlay" onclick="if(event.target===this)closeBrushModal()">
+  <div id="brush-modal-overlay" class="overlay" style="z-index:80;" onclick="if(event.target===this)closeBrushModal()">
     <div class="modal" style="max-width:740px;width:94vw;" role="dialog" aria-modal="true" aria-label="Cọ chọn vùng sửa">
       <div class="modal-head">
         <h3 id="brush-modal-title">Cọ vùng cần sửa</h3>
@@ -8248,6 +8248,7 @@
       if ($("brush-inpaint-denoise")) $("brush-inpaint-denoise").value = "0.70";
       if ($("brush-inpaint-denoise-val")) $("brush-inpaint-denoise-val").textContent = "0.70";
       if ($("brush-inpaint-count")) $("brush-inpaint-count").value = "2";
+      closeLightbox();
       _loadBrushCanvasFromUrl(im.url);
     }
 
