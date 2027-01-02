@@ -1004,3 +1004,112 @@ def test_runpod_hourly_rate_extraction_and_blackwell_table(tmp_path: Path) -> No
         runpod_client=RunPodClient("fake_key", transport=httpx.MockTransport(fake_runpod)),
     )
     assert session["hourly_rate_usd"] == 0.58
+
+
+def test_studio_hires_multi_lora_runs_clean_base_at_025_and_preserves_metadata(tmp_path: Path) -> None:
+    import json
+    from backend.db import create_dataset, create_lora, create_studio_image, update_dataset
+    from backend.models import StudioHiresRequest
+    from backend.services.studio_service import start_studio_hires, studio_images_dir
+
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    now = utc_now_iso()
+    create_pod_session(
+        s.db_path,
+        {
+            "pod_id": "pod_hr_2c",
+            "name": "tpl-studio-moss",
+            "gpu_id": "NVIDIA RTX PRO 4500 Blackwell",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.72,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "agent_token": "tok_hr2",
+            "comfy_url": "https://pod_hr_2c-8188.proxy.runpod.net",
+            "agent_url": "https://pod_hr_2c-8189.proxy.runpod.net",
+            "status": "ready",
+            "disk_gb": 45,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 8,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+    create_dataset(s.db_path, {"id": "ds-m2", "name": "Duy", "trigger_word": "tdduy", "subject_class": "young man"})
+    create_dataset(s.db_path, {"id": "ds-f2", "name": "trieudang", "trigger_word": "trieudang", "subject_class": "young woman"})
+    update_dataset(s.db_path, "ds-m2", appearance_profile="a young Asian man with short black hair")
+    update_dataset(s.db_path, "ds-f2", appearance_profile="a young Asian woman with long dark brown hair")
+    l1 = create_lora(s.db_path, {"name": "tdduy", "base_model": "MOSS Image", "source": "hf_private", "filename": "tdduy.safetensors", "trigger_words": ["tdduy"]})
+    l2 = create_lora(s.db_path, {"name": "trieudang", "base_model": "MOSS Image", "source": "hf_private", "filename": "trieudang.safetensors", "trigger_words": ["trieudang"]})
+
+    img_dir = studio_images_dir(s.db_path)
+    (img_dir / "two_orig.png").write_bytes(b"\x89PNG\r\n\x1a\norig")
+    orig_loras = [
+        {"id": l1["id"], "name": "tdduy", "filename": "tdduy.safetensors", "strength": 1.15},
+        {"id": l2["id"], "name": "trieudang", "filename": "trieudang.safetensors", "strength": 1.2},
+    ]
+    orig_row = create_studio_image(
+        s.db_path,
+        {
+            "filename": "two_orig.png",
+            "mode": "create",
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "prompt": "A man tdduy and a woman trieudang standing together",
+            "negative_prompt": "blurry",
+            "loras": orig_loras,
+            "width": 1152,
+            "height": 896,
+            "steps": 30,
+            "cfg": 4.0,
+            "seed": 42,
+        },
+    )
+
+    submitted_wf: dict[str, object] = {}
+
+    def comfy_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/object_info/UNETLoader":
+            return httpx.Response(200, json={"UNETLoader": {"input": {"required": {"unet_name": [["snofs_moss_int8_convrot.safetensors"]]}}}})
+        if req.url.path == "/object_info/CLIPLoader":
+            return httpx.Response(200, json={"CLIPLoader": {"input": {"required": {"clip_name": [["qwen3.5_9b.safetensors"]]}}}})
+        if req.url.path == "/object_info/VAELoader":
+            return httpx.Response(200, json={"VAELoader": {"input": {"required": {"vae_name": [["flux2-vae.safetensors"]]}}}})
+        if req.url.path == "/object_info/LoraLoaderModelOnly":
+            return httpx.Response(200, json={"LoraLoaderModelOnly": {"input": {"required": {"lora_name": [[]]}}}})
+        if req.url.path == "/object_info/LoraLoaderBypassModelOnly":
+            return httpx.Response(200, json={"LoraLoaderBypassModelOnly": {}})
+        if req.url.path == "/object_info/SkipLayerGuidanceDiTSimple":
+            return httpx.Response(200, json={"SkipLayerGuidanceDiTSimple": {}})
+        if req.url.path == "/upload/image":
+            return httpx.Response(200, json={"name": "up_hr2.png", "subfolder": ""})
+        if req.url.path == "/prompt":
+            submitted_wf.update(json.loads(req.content.decode())["prompt"])
+            return httpx.Response(200, json={"prompt_id": "p_hr_2"})
+        if req.url.path == "/history/p_hr_2":
+            return httpx.Response(200, json={"p_hr_2": {"status": {"status_str": "success"}, "outputs": {"9": {"images": [{"filename": "hr2.png", "subfolder": "", "type": "output"}]}}}})
+        if req.url.path == "/view":
+            return httpx.Response(200, content=b"\x89PNG\r\n\x1a\nhr2", headers={"content-type": "image/png"})
+        return httpx.Response(404)
+
+    job = start_studio_hires(
+        s,
+        orig_row["id"],
+        StudioHiresRequest(scale=1.5, denoise=0.30, pod_id="pod_hr_2c"),
+        comfy_transport=httpx.MockTransport(comfy_handler),
+        sync_for_test=True,
+    )
+    assert job["status"] == "done", job.get("errors")
+    assert "10" not in submitted_wf
+    assert submitted_wf["21"]["inputs"]["width"] == 1728  # type: ignore[index]
+    assert submitted_wf["21"]["inputs"]["height"] == 1344  # type: ignore[index]
+    assert submitted_wf["7"]["inputs"]["denoise"] == 0.25  # type: ignore[index]
+    p_text = submitted_wf["4"]["inputs"]["text"]  # type: ignore[index]
+    assert "tdduy" not in p_text and "trieudang" not in p_text
+    assert "short black hair" in p_text and "long dark brown hair" in p_text
+
+    hr_img = next(x for x in list_all_studio_images(s) if x["id"] != orig_row["id"])
+    assert len(hr_img["loras"]) == 2
+    assert {l["id"] for l in hr_img["loras"]} == {l1["id"], l2["id"]}
+    assert hr_img["prompt"] == "A man tdduy and a woman trieudang standing together"

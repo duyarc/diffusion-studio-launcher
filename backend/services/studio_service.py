@@ -612,17 +612,38 @@ def start_studio_hires(
             )
             use_slg = bool(models.get("supports_slg"))
             orig_loras = list(src_row.get("loras") or [])
-            active_loras: list[dict[str, Any]] = []
-            if orig_loras:
-                with _STUDIO_LOCK:
-                    job_state["current_label"] = "Đang đồng bộ LoRA lên Pod..."
-                active_loras = _ensure_loras_on_pod(
-                    settings,
-                    pod_id,
-                    orig_loras,
-                    models.get("available_loras") or [],
-                    agent_transport=agent_transport,
-                )
+            is_multi_lora = len(orig_loras) >= 2
+            raw_prompt = str(src_row.get("prompt") or "")
+            if is_multi_lora:
+                workflow_loras: list[dict[str, Any]] = []
+                saved_loras = orig_loras
+                use_denoise = min(float(req.denoise), 0.25)
+                train_jobs = list_train_jobs(settings.db_path, limit=100)
+                ds_by_id = {d["id"]: d for d in list_datasets(settings.db_path)}
+                profiles = [
+                    _resolve_lora_character_profile(
+                        settings, item, train_jobs, ds_by_id, extract_missing=False
+                    )
+                    for item in orig_loras
+                    if isinstance(item, dict)
+                ]
+                hires_prompt = _rewrite_pass1_two_char_prompt(raw_prompt, profiles)
+            else:
+                active_loras: list[dict[str, Any]] = []
+                if orig_loras:
+                    with _STUDIO_LOCK:
+                        job_state["current_label"] = "Đang đồng bộ LoRA lên Pod..."
+                    active_loras = _ensure_loras_on_pod(
+                        settings,
+                        pod_id,
+                        orig_loras,
+                        models.get("available_loras") or [],
+                        agent_transport=agent_transport,
+                    )
+                workflow_loras = active_loras
+                saved_loras = active_loras
+                use_denoise = float(req.denoise)
+                hires_prompt = raw_prompt
             if cancel_ev.is_set():
                 with _STUDIO_LOCK:
                     job_state["status"] = "cancelled"
@@ -644,20 +665,20 @@ def start_studio_hires(
                 clip_name=models["clip_name"],
                 vae_name=models["vae_name"],
                 source_filename=src_name,
-                prompt=str(src_row.get("prompt") or ""),
+                prompt=hires_prompt,
                 negative_prompt=str(src_row.get("negative_prompt") or ""),
-                loras=active_loras,
+                loras=workflow_loras,
                 width=target_w,
                 height=target_h,
                 steps=use_steps,
                 cfg=use_cfg,
-                denoise=float(req.denoise),
+                denoise=use_denoise,
                 seed=use_seed,
                 use_lora_bypass=use_lora_bypass,
                 use_slg=use_slg,
                 sampler_name=("res_multistep" if use_slg else "er_sde"),
             )
-            png_bytes = client.queue_and_fetch_image(wf)
+            png_bytes = client.queue_and_fetch_image(wf, timeout_s=300.0)
             fname = f"hires_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
             out_path = img_dir / fname
             out_path.write_bytes(png_bytes)
@@ -669,9 +690,9 @@ def start_studio_hires(
                     "mode": "create",
                     "preset_id": src_row["preset_id"],
                     "preset_name": src_row["preset_name"],
-                    "prompt": str(src_row.get("prompt") or ""),
+                    "prompt": raw_prompt,
                     "negative_prompt": str(src_row.get("negative_prompt") or ""),
-                    "loras": active_loras,
+                    "loras": saved_loras,
                     "width": target_w,
                     "height": target_h,
                     "steps": use_steps,
