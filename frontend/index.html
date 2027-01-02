@@ -2505,8 +2505,8 @@
           <div class="field">
             <label>Chế độ train <i class="tip" tabindex="0" data-tip="Engine Fizgig (MOSS-Image Base): Nhân vật dùng Muon Adaptive 1e-4–2e-4, EMA 0.98, Clean-end Slide 11%→40%, Face Boost 9×, đủ 42 block, sample trên SFT. Phong cách dùng CAME 5e-5.">i</i></label>
             <div class="radio-group">
-              <label class="radio-row"><input type="radio" name="tr-mode" value="character" checked onchange="onTrainModeChange()" /> <span>Nhân vật · 1500 step</span></label>
-              <label class="radio-row"><input type="radio" name="tr-mode" value="style" onchange="onTrainModeChange()" /> <span>Phong cách · 1500 step</span></label>
+              <label class="radio-row"><input type="radio" name="tr-mode" value="character" checked onchange="onTrainModeChange()" /> <span id="tr-mode-char-lbl">Nhân vật · 1500 step</span></label>
+              <label class="radio-row"><input type="radio" name="tr-mode" value="style" onchange="onTrainModeChange()" /> <span id="tr-mode-style-lbl">Phong cách · 1500 step</span></label>
             </div>
           </div>
 
@@ -2515,13 +2515,14 @@
             <div class="grid-2">
               <div class="field">
                 <label for="tr-steps">Steps</label>
-                <input id="tr-steps" type="number" min="100" max="5000" step="100" value="1500" />
+                <input id="tr-steps" type="number" min="100" max="5000" step="1" value="1500" oninput="onTrainScheduleInput()" />
               </div>
               <div class="field">
                 <label for="tr-every">Lưu / Sample mỗi</label>
-                <input id="tr-every" type="number" min="50" max="1000" step="50" value="250" />
+                <input id="tr-every" type="number" min="50" max="2000" step="1" value="250" oninput="onTrainScheduleInput()" />
               </div>
             </div>
+            <div id="tr-schedule-hint" class="dim" style="font-size:11.5px;margin:-4px 0 8px;line-height:1.4;"></div>
             <div class="grid-2">
               <div class="field">
                 <label for="tr-lr">Learning rate</label>
@@ -3106,6 +3107,7 @@
       activePodStage: null,
       lastMultiPodSyncTs: 0,
       preTrainCaptionDatasetId: null,
+      trainScheduleCustom: false,
       lbFaceRedrawData: null,
       pendingAutoGen: null,
       pendingRegen: null,
@@ -7098,20 +7100,133 @@
       else sel.value = opts[0].value;
     }
 
+    function getTrainDatasetImageCount(dsId) {
+      if (dsId && dsId === state.currentDatasetId && Array.isArray(state.datasetImages) && state.datasetImages.length) {
+        return state.datasetImages.filter((im) => im.is_selected).length;
+      }
+      const d = state.datasets.find((x) => x.id === dsId);
+      return Number(d?.selected_count || 0);
+    }
+
+    function computeFizgigPlan(imageCount, rawSteps, rawEvery) {
+      const n = Math.max(1, Math.round(Number(imageCount) || 1));
+      const alignInterval = (v) => {
+        const x = Math.max(1, Math.round(v));
+        return x < 3 ? x : Math.max(3, Math.round(x / 3) * 3);
+      };
+      const everyEpochs = alignInterval(Math.max(1, Math.round((Number(rawEvery) || 250) / n)));
+      const rawMaxEpochs = Math.max(10, Math.min(150, Math.round((Number(rawSteps) || 1500) / n)));
+      let unit = Math.max(3, everyEpochs);
+      if (unit % 3 !== 0) unit = Math.max(3, Math.round(unit / 3) * 3);
+      let maxEpochs = Math.max(unit, Math.round(rawMaxEpochs / unit) * unit);
+      while (maxEpochs > 150 && maxEpochs - unit >= unit) maxEpochs -= unit;
+      while (maxEpochs < 10 && maxEpochs + unit <= 150) maxEpochs += unit;
+      return {
+        imageCount: n,
+        maxEpochs,
+        everyEpochs,
+        steps: maxEpochs * n,
+        every: everyEpochs * n,
+        checkpoints: Math.max(1, Math.round(maxEpochs / everyEpochs)),
+      };
+    }
+
+    function recommendTrainSchedule(imageCount, mode) {
+      const n = Number(imageCount || 0);
+      if (!n || n <= 0) {
+        return { imageCount: 0, maxEpochs: 0, everyEpochs: 0, steps: 1500, every: mode === "style" ? 300 : 250, checkpoints: 0 };
+      }
+      if (mode === "style") {
+        const rawSteps = n <= 14 ? 1200 : n <= 25 ? 1500 : Math.min(2400, 1500 + (n - 25) * 40);
+        const rawEvery = Math.round(rawSteps / 5);
+        return computeFizgigPlan(n, rawSteps, rawEvery);
+      }
+      const rawSteps = n < 15
+        ? Math.max(900, Math.round(n * 85))
+        : n <= 25
+          ? Math.round(1400 + (n - 15) * 20)
+          : Math.min(2400, Math.round(1600 + (n - 25) * 40));
+      const rawEvery = Math.round(rawSteps / (n < 15 ? 5 : 6));
+      return computeFizgigPlan(n, rawSteps, rawEvery);
+    }
+
+    function renderTrainScheduleHint() {
+      const dsId = $("tr-dataset")?.value || "";
+      const n = getTrainDatasetImageCount(dsId);
+      const mode = document.querySelector('input[name="tr-mode"]:checked')?.value || "character";
+      const charLbl = $("tr-mode-char-lbl");
+      const styleLbl = $("tr-mode-style-lbl");
+      const charRec = recommendTrainSchedule(n, "character");
+      const styleRec = recommendTrainSchedule(n, "style");
+      if (charLbl) charLbl.textContent = `Nhân vật · ${charRec.steps} step`;
+      if (styleLbl) styleLbl.textContent = `Phong cách · ${styleRec.steps} step`;
+
+      const hint = $("tr-schedule-hint");
+      if (!hint) return;
+      if (n <= 0) {
+        hint.textContent = "Chọn ít nhất 1 ảnh ở Tab 1 để tính số epoch.";
+        return;
+      }
+      const curSteps = Number($("tr-steps")?.value || 1500);
+      const curEvery = Number($("tr-every")?.value || 250);
+      const plan = computeFizgigPlan(n, curSteps, curEvery);
+      const rec = mode === "style" ? styleRec : charRec;
+      let html = curSteps === plan.steps && curEvery === plan.every
+        ? `${plan.maxEpochs} epoch · ${n} ảnh · ${plan.checkpoints} mốc lưu`
+        : `Thực chạy: ${plan.steps} steps (${plan.maxEpochs} epoch · lưu mỗi ${plan.every} · ${plan.checkpoints} mốc)`;
+      if (mode !== "style") {
+        if (plan.maxEpochs < 40) {
+          html += ` <span style="color:var(--warn,#eab308)">· ít epoch, có thể chưa đủ nét</span>`;
+        } else if (plan.maxEpochs > 95) {
+          html += ` <span style="color:var(--warn,#eab308)">· nhiều epoch, dễ overfit</span>`;
+        }
+      }
+      if (curSteps !== rec.steps || curEvery !== rec.every) {
+        html += ` · <a href="#" style="color:var(--accent,#60a5fa);text-decoration:none;" onclick="event.preventDefault();resetTrainScheduleToRecommended()">Gợi ý ${rec.steps}</a>`;
+      }
+      hint.innerHTML = html;
+    }
+
+    function applyRecommendedTrainSchedule(force = false) {
+      if (!force && state.trainScheduleCustom) {
+        renderTrainScheduleHint();
+        return;
+      }
+      const dsId = $("tr-dataset")?.value || "";
+      const n = getTrainDatasetImageCount(dsId);
+      const mode = document.querySelector('input[name="tr-mode"]:checked')?.value || "character";
+      const rec = recommendTrainSchedule(n, mode);
+      if ($("tr-steps")) $("tr-steps").value = rec.steps;
+      if ($("tr-every")) $("tr-every").value = rec.every;
+      renderTrainScheduleHint();
+    }
+
+    function onTrainScheduleInput() {
+      state.trainScheduleCustom = true;
+      renderTrainScheduleHint();
+    }
+
+    function resetTrainScheduleToRecommended() {
+      state.trainScheduleCustom = false;
+      applyRecommendedTrainSchedule(true);
+    }
+
     function renderTrainDatasetOptions() {
       const sel = $("tr-dataset");
       if (!sel) return;
       const prev = sel.value || state.currentDatasetId || "";
       if (!state.datasets.length) {
         sel.innerHTML = `<option value="">Chưa có dataset</option>`;
+        renderTrainScheduleHint();
         return;
       }
       sel.innerHTML = state.datasets.map((d) =>
-        `<option value="${esc(d.id)}">${esc(d.name)} · ${d.selected_count} ảnh (${esc(d.trigger_word)}${d.subject_class ? ` · ${esc(d.subject_class)}` : ""})</option>`
+        `<option value="${esc(d.id)}">${esc(d.name)} · ${getTrainDatasetImageCount(d.id)} ảnh (${esc(d.trigger_word)}${d.subject_class ? ` · ${esc(d.subject_class)}` : ""})</option>`
       ).join("");
       if (prev && state.datasets.some((d) => d.id === prev)) sel.value = prev;
       if (!$("tr-lora-name").value.trim()) onTrainDatasetChange(false);
       syncTrainAutoCaptionOpt();
+      applyRecommendedTrainSchedule(false);
     }
 
     function syncTrainAutoCaptionOpt() {
@@ -7132,6 +7247,8 @@
     function onTrainDatasetChange(forceName = true) {
       const ds = state.datasets.find((d) => d.id === $("tr-dataset").value);
       syncTrainAutoCaptionOpt();
+      if (forceName) state.trainScheduleCustom = false;
+      applyRecommendedTrainSchedule(forceName);
       if (!ds) return;
       if (forceName || !$("tr-lora-name").value.trim()) {
         const clean = String(ds.trigger_word || ds.name || "lora")
@@ -7145,16 +7262,14 @@
     function onTrainModeChange() {
       const mode = document.querySelector('input[name="tr-mode"]:checked')?.value || "character";
       if (mode === "style") {
-        $("tr-steps").value = 1500;
-        $("tr-every").value = 300;
         $("tr-lr").value = "0.00005";
         $("tr-rank").value = "16";
       } else {
-        $("tr-steps").value = 1500;
-        $("tr-every").value = 250;
         $("tr-lr").value = "0.00014";
         $("tr-rank").value = "32";
       }
+      state.trainScheduleCustom = false;
+      applyRecommendedTrainSchedule(true);
       syncTrainAutoCaptionOpt();
     }
 
