@@ -722,6 +722,8 @@ def test_multi_character_studio_likeness_matches_each_face(tmp_path: Path, monke
     by_ds = {c["dataset_id"]: c for c in entry["characters"]}
     assert by_ds["ds-duy"]["face_index"] == 1
     assert by_ds["ds-td"]["face_index"] == 0
+    assert by_ds["ds-duy"]["lora_id"] == l1["id"]
+    assert by_ds["ds-td"]["lora_id"] == l2["id"]
     assert by_ds["ds-duy"]["score"] == 0.8
     assert by_ds["ds-td"]["score"] == 0.8
     assert entry["score"] == 0.8

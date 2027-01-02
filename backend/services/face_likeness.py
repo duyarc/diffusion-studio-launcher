@@ -901,20 +901,21 @@ def _get_all_face_embeddings(
     return embs
 
 
-def resolve_studio_image_datasets(
+def _resolve_studio_image_datasets_with_lora(
     studio_img: dict[str, Any],
     train_jobs: list[dict[str, Any]],
-) -> list[tuple[str, str]]:
-    """Resolve all unique originating character datasets for a generated Studio image via its LoRAs."""
+) -> list[tuple[str, str, int | None]]:
+    """Resolve all unique originating character datasets and matched LoRA ids for a Studio image."""
     loras = studio_img.get("loras") or []
     if not loras:
         return []
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str, int | None]] = []
     seen: set[str] = set()
     for lora in loras:
         if not isinstance(lora, dict):
             continue
         lora_id = lora.get("id")
+        lora_id_int = int(lora_id) if lora_id is not None else None
         lora_fname = str(lora.get("filename") or "").strip().lower()
         lora_name = str(lora.get("name") or "").strip().lower()
         for j in train_jobs:
@@ -940,9 +941,17 @@ def resolve_studio_image_datasets(
             if matched:
                 if ds_id not in seen:
                     seen.add(ds_id)
-                    out.append((ds_id, ds_name))
+                    out.append((ds_id, ds_name, lora_id_int))
                 break
     return out
+
+
+def resolve_studio_image_datasets(
+    studio_img: dict[str, Any],
+    train_jobs: list[dict[str, Any]],
+) -> list[tuple[str, str]]:
+    """Resolve all unique originating character datasets for a generated Studio image via its LoRAs."""
+    return [(ds_id, ds_name) for ds_id, ds_name, _lora_id in _resolve_studio_image_datasets_with_lora(studio_img, train_jobs)]
 
 
 def resolve_studio_image_dataset(
@@ -974,7 +983,7 @@ def score_studio_images_likeness(
         return anchor_cache[ds_id]
 
     for im in images:
-        resolved_list = resolve_studio_image_datasets(im, train_jobs)
+        resolved_list = _resolve_studio_image_datasets_with_lora(im, train_jobs)
         if not resolved_list:
             continue
         fname = str(im.get("filename") or "")
@@ -982,16 +991,16 @@ def score_studio_images_likeness(
         if not fpath.exists():
             continue
 
-        slot_entries: list[tuple[str, str, list[np.ndarray], float | None]] = []
-        for ds_id, ds_name in resolved_list:
+        slot_entries: list[tuple[str, str, int | None, list[np.ndarray], float | None]] = []
+        for ds_id, ds_name, lora_id in resolved_list:
             anchors, baseline = _get_cached_anchors(ds_id)
             if anchors:
-                slot_entries.append((ds_id, ds_name, anchors, baseline))
+                slot_entries.append((ds_id, ds_name, lora_id, anchors, baseline))
         if not slot_entries:
             continue
 
         if len(slot_entries) == 1:
-            ds_id, ds_name, anchors, baseline = slot_entries[0]
+            ds_id, ds_name, lora_id, anchors, baseline = slot_entries[0]
             emb, _ = get_or_compute_embedding(db_path, fpath, f"st:{im['id']}:{fname}")
             if emb is None:
                 continue
@@ -1000,6 +1009,7 @@ def score_studio_images_likeness(
                 "score": round(s, 4),
                 "baseline": round(baseline, 4) if baseline is not None else None,
                 "dataset_name": ds_name,
+                "lora_id": lora_id,
             }
             continue
 
@@ -1011,7 +1021,7 @@ def score_studio_images_likeness(
         n_faces = len(face_embs)
         sim_matrix: list[list[float]] = [
             [
-                sum(_cosine(face_embs[f_idx], a) for a in slot_entries[s_idx][2]) / len(slot_entries[s_idx][2])
+                sum(_cosine(face_embs[f_idx], a) for a in slot_entries[s_idx][3]) / len(slot_entries[s_idx][3])
                 for f_idx in range(n_faces)
             ]
             for s_idx in range(n_slots)
@@ -1044,7 +1054,7 @@ def score_studio_images_likeness(
                 used_f.add(f_idx)
 
         characters: list[dict[str, Any]] = []
-        for s_idx, (ds_id, ds_name, _anchors, baseline) in enumerate(slot_entries):
+        for s_idx, (ds_id, ds_name, lora_id, _anchors, baseline) in enumerate(slot_entries):
             if s_idx not in assign:
                 continue
             f_idx = assign[s_idx]
@@ -1052,6 +1062,7 @@ def score_studio_images_likeness(
                 {
                     "dataset_id": ds_id,
                     "dataset_name": ds_name,
+                    "lora_id": lora_id,
                     "score": round(sim_matrix[s_idx][f_idx], 4),
                     "baseline": round(baseline, 4) if baseline is not None else None,
                     "face_index": f_idx,

@@ -1913,11 +1913,126 @@
     .lb-nav.next { right: 12px; }
     .lb-nav:disabled { opacity: 0.25; cursor: default; }
     .lb-side {
+      position: relative;
       display: flex;
       flex-direction: column;
       border-left: 1px solid var(--border);
       background: var(--surface);
       max-height: 90vh;
+    }
+    .lb-pos-pill {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 5;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(12, 16, 23, 0.62);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #e5e7eb;
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.4;
+      pointer-events: none;
+      backdrop-filter: blur(6px);
+    }
+    .lb-close-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      z-index: 6;
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 16px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.14s, color 0.14s;
+    }
+    .lb-close-btn:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+    #lb-ins-body > :first-child .lb-sec-head {
+      padding-right: 30px;
+    }
+    .lb-lora-card {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--border-soft);
+      border-radius: 8px;
+      background: var(--surface-sub);
+      margin-bottom: 6px;
+      cursor: help;
+    }
+    .lb-lora-info {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .lb-lora-card .lb-lora-name {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .lb-lora-card .lb-lora-str {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .like-gauge {
+      display: block;
+      flex-shrink: 0;
+    }
+    .like-gauge-track {
+      fill: none;
+      stroke: var(--border);
+      stroke-width: 4;
+    }
+    .like-gauge-base {
+      fill: none;
+      stroke: var(--text);
+      opacity: 0.16;
+      stroke-width: 4;
+      stroke-linecap: butt;
+    }
+    .like-gauge-arc {
+      fill: none;
+      stroke: var(--dim);
+      stroke-width: 4;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.25s ease;
+    }
+    .like-high .like-gauge-arc { stroke: var(--ok); }
+    .like-mid .like-gauge-arc { stroke: var(--warn); }
+    .like-low .like-gauge-arc { stroke: var(--dim); }
+    .like-gauge-tick {
+      stroke: var(--text);
+      opacity: 0.88;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+    }
+    .like-gauge-val {
+      fill: var(--text);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      text-anchor: middle;
+      dominant-baseline: central;
     }
     .lb-head {
       display: flex;
@@ -2853,16 +2968,14 @@
     <img id="lightbox-img" alt="Preview" style="max-width:92vw;max-height:90vh;border-radius:10px;border:1px solid var(--border);" onclick="event.stopPropagation()" />
     <div id="lightbox-inspector" class="lb-inspector" onclick="event.stopPropagation()">
       <div id="lb-stage" class="lb-stage">
+        <span id="lb-ins-pos" class="lb-pos-pill">1 / 1</span>
         <button id="lb-prev" class="lb-nav prev" type="button" aria-label="Ảnh trước" onclick="stepStudioLightbox(-1)">‹</button>
         <img id="lb-ins-img" alt="Preview" onclick="handleLightboxImgClick()" />
         <div id="lb-face-overlay" style="display:none;position:absolute;inset:0;pointer-events:none;z-index:4;"></div>
         <button id="lb-next" class="lb-nav next" type="button" aria-label="Ảnh sau" onclick="stepStudioLightbox(1)">›</button>
       </div>
       <div class="lb-side">
-        <div class="lb-head">
-          <span id="lb-ins-pos">1 / 1</span>
-          <button class="btn-ghost btn-icon" style="width:24px;height:24px;font-size:15px;" type="button" aria-label="Đóng" onclick="closeLightbox()">×</button>
-        </div>
+        <button class="lb-close-btn" type="button" aria-label="Đóng" onclick="closeLightbox()">×</button>
         <div id="lb-ins-body" class="lb-body"></div>
         <div id="lb-ins-foot" class="lb-foot"></div>
       </div>
@@ -4240,47 +4353,93 @@
       $("lb-next").disabled = idx >= total - 1;
 
       const like = state.studioLikeness[String(im.id)];
-      let scoreHtml = "";
-      if (like && Array.isArray(like.characters) && like.characters.length >= 2) {
-        scoreHtml = like.characters.map((c) => {
-          const pct = Math.round(c.score * 100);
-          const cls = likenessClass(c.score);
-          const baseTxt = c.baseline != null ? ` · Gốc ${Math.round(c.baseline * 100)}%` : "";
-          return `
-            <div class="lb-score-row ${cls}">
-              ${renderLikenessRing(c.score, 22)}
-              <span class="lb-score-val">${pct}%</span>
-              <span class="lb-score-sub">${esc(c.dataset_name || "")}${esc(baseTxt)}</span>
-            </div>`;
-        }).join("");
+      const loras = im.loras || [];
+      const likeMatches = new Array(loras.length).fill(null);
+      const unmatchedChars = [];
+
+      if (like && Array.isArray(like.characters) && like.characters.length) {
+        const usedCharIdx = new Set();
+        loras.forEach((l, li) => {
+          if (l.id == null) return;
+          const ci = like.characters.findIndex(
+            (c, idx) => !usedCharIdx.has(idx) && c.lora_id != null && Number(c.lora_id) === Number(l.id)
+          );
+          if (ci >= 0) {
+            likeMatches[li] = like.characters[ci];
+            usedCharIdx.add(ci);
+          }
+        });
+        like.characters.forEach((c, ci) => {
+          if (usedCharIdx.has(ci)) return;
+          const li = likeMatches.findIndex((m) => m === null);
+          if (li >= 0) {
+            likeMatches[li] = c;
+            usedCharIdx.add(ci);
+          } else {
+            unmatchedChars.push(c);
+          }
+        });
       } else if (like && like.score != null) {
-        const pct = Math.round(like.score * 100);
-        const cls = likenessClass(like.score);
-        const baseTxt = like.baseline != null ? `Ảnh gốc: ${Math.round(like.baseline * 100)}%` : "";
-        scoreHtml = `
-          <div class="lb-score-row ${cls}">
-            ${renderLikenessRing(like.score, 26)}
-            <span class="lb-score-val">${pct}%</span>
-            ${baseTxt ? `<span class="lb-score-sub">${esc(baseTxt)}</span>` : ""}
-          </div>`;
+        let matched = false;
+        if (like.lora_id != null) {
+          const li = loras.findIndex((l) => l.id != null && Number(l.id) === Number(like.lora_id));
+          if (li >= 0) {
+            likeMatches[li] = like;
+            matched = true;
+          }
+        }
+        if (!matched && loras.length === 1) {
+          likeMatches[0] = like;
+          matched = true;
+        }
+        if (!matched) {
+          unmatchedChars.push(like);
+        }
       }
 
-      const loras = im.loras || [];
-      const loraHtml = loras.length
-        ? loras.map((l) => `
-            <div class="lb-lora-item">
-              <span class="lb-lora-name" title="${esc(l.name || l.filename || "")}">${esc(l.name || l.filename || "LoRA")}</span>
-              <span class="lb-lora-str">×${Number(l.strength ?? 1).toFixed(2)}</span>
-            </div>`).join("")
-        : `<div class="dim" style="font-size:12px;">Không gắn LoRA</div>`;
+      const renderGaugeCard = (name, subText, match, titleFallback = "") => {
+        const pct = Math.round(Number(match.score || 0) * 100);
+        const cls = likenessClass(match.score);
+        const hasBase = match.baseline != null && Number.isFinite(Number(match.baseline));
+        const basePct = hasBase ? Math.round(Number(match.baseline) * 100) : null;
+        const tipParts = [`AdaFace: ${pct}%`];
+        if (match.dataset_name) tipParts.push(match.dataset_name);
+        if (basePct != null) tipParts.push(`Gốc: ${basePct}%`);
+        const fullTip = tipParts.join(" · ");
+        return `
+          <div class="lb-lora-card ${cls}" title="${esc(fullTip)}">
+            ${renderLikenessGauge(match.score, match.baseline, 46)}
+            <div class="lb-lora-info">
+              <span class="lb-lora-name" title="${esc(titleFallback || name)}">${esc(name)}</span>
+              ${subText ? `<span class="lb-lora-str">${esc(subText)}</span>` : ""}
+            </div>
+          </div>`;
+      };
+
+      const loraItemsHtml = loras.map((l, li) => {
+        const lName = l.name || l.filename || "LoRA";
+        const strTxt = `×${Number(l.strength ?? 1).toFixed(2)}`;
+        const m = likeMatches[li];
+        if (m && m.score != null) {
+          return renderGaugeCard(lName, strTxt, m, l.name || l.filename || "");
+        }
+        return `
+          <div class="lb-lora-item">
+            <span class="lb-lora-name" title="${esc(lName)}">${esc(lName)}</span>
+            <span class="lb-lora-str">${strTxt}</span>
+          </div>`;
+      }).join("");
+      const unmatchedHtml = unmatchedChars.map((c) => renderGaugeCard(c.dataset_name || "Nhân vật", "", c)).join("");
+      const loraSectionHtml = (loraItemsHtml || unmatchedHtml)
+        ? `<div>
+            <div class="lb-sec-head"><span>LoRA</span></div>
+            ${loraItemsHtml}${unmatchedHtml}
+          </div>`
+        : "";
 
       const modelLabel = shortPodLabel(im.preset_name, im.preset_name);
       $("lb-ins-body").innerHTML = `
-        ${scoreHtml}
-        <div>
-          <div class="lb-sec-head"><span>LoRA</span></div>
-          ${loraHtml}
-        </div>
+        ${loraSectionHtml}
         <div>
           <div class="lb-sec-head">
             <span>Prompt</span>
@@ -6865,6 +7024,28 @@
       const circ = 2 * Math.PI * r;
       const offset = circ * (1 - clamped);
       return `<svg class="like-ring" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><circle class="like-track" cx="12" cy="12" r="${r}" /><circle class="like-arc" cx="12" cy="12" r="${r}" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" /></svg>`;
+    }
+
+    function renderLikenessGauge(score, baseline, size = 46) {
+      const s = Math.max(0, Math.min(1, Number(score || 0)));
+      const r = 19;
+      const circ = 2 * Math.PI * r;
+      const sOffset = circ * (1 - s);
+      const hasBase = baseline != null && Number.isFinite(Number(baseline));
+      let baseArc = "";
+      let baseTick = "";
+      if (hasBase) {
+        const b = Math.max(0, Math.min(1, Number(baseline)));
+        const bOffset = circ * (1 - b);
+        const ang = b * 2 * Math.PI;
+        const x1 = (24 + 15.2 * Math.cos(ang)).toFixed(2);
+        const y1 = (24 + 15.2 * Math.sin(ang)).toFixed(2);
+        const x2 = (24 + 22.8 * Math.cos(ang)).toFixed(2);
+        const y2 = (24 + 22.8 * Math.sin(ang)).toFixed(2);
+        baseArc = `<circle class="like-gauge-base" cx="24" cy="24" r="${r}" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${bOffset.toFixed(2)}" />`;
+        baseTick = `<line class="like-gauge-tick" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" />`;
+      }
+      return `<svg class="like-gauge" width="${size}" height="${size}" viewBox="0 0 48 48" aria-hidden="true"><g transform="rotate(-90 24 24)"><circle class="like-gauge-track" cx="24" cy="24" r="${r}" />${baseArc}<circle class="like-gauge-arc" cx="24" cy="24" r="${r}" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${sOffset.toFixed(2)}" />${baseTick}</g><text class="like-gauge-val" x="24" y="24">${Math.round(s * 100)}%</text></svg>`;
     }
 
     async function loadTrainLikeness(jobId, sampleGroups) {
