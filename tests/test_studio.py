@@ -573,14 +573,21 @@ def test_two_char_helpers_and_pipeline_and_pro4500_default(tmp_path: Path, monke
     assert "10" not in submitted_wfs[0]
     p1_text = submitted_wfs[0]["4"]["inputs"]["text"]  # type: ignore[index]
     assert "tdduy" not in p1_text and "short black hair" in p1_text and "long dark hair" in p1_text
-    # Pass 2a & 2b: strictly 1 LoRA per face at 768x768, denoise 0.65
+    # Pass 2a & 2b: strictly 1 LoRA per face at 768x768, anti-plastic denoise 0.58 & CFG <= 2.8
     assert submitted_wfs[1]["10"]["inputs"]["lora_name"] == "tdduy_step1472.safetensors"  # type: ignore[index]
     assert "11" not in submitted_wfs[1]
     assert submitted_wfs[1]["21"]["inputs"]["width"] == 768  # type: ignore[index]
-    assert submitted_wfs[1]["7"]["inputs"]["denoise"] == 0.65  # type: ignore[index]
+    assert submitted_wfs[1]["7"]["inputs"]["denoise"] == 0.58  # type: ignore[index]
+    assert submitted_wfs[1]["7"]["inputs"]["cfg"] <= 2.8  # type: ignore[index]
+    assert "plastic skin" in submitted_wfs[1]["5"]["inputs"]["text"].lower()  # type: ignore[index]
+    assert "matching surrounding scene lighting" in submitted_wfs[1]["4"]["inputs"]["text"].lower()  # type: ignore[index]
+    cue = ss._extract_scene_lighting_cue("35mm film still for tdduy in a dim wood train compartment at night, warm lamp", ["tdduy"])
+    assert "tdduy" not in cue.lower() and "train" in cue.lower() and "lamp" in cue.lower()
+    assert "luminous" not in ss._sanitize_pass2_appearance("luminous fair ivory skin, silky hair, photorealistic").lower()
     assert submitted_wfs[2]["10"]["inputs"]["lora_name"] == "trieudang_moss_step1260.safetensors"  # type: ignore[index]
     assert "11" not in submitted_wfs[2]
-    assert submitted_wfs[2]["7"]["inputs"]["denoise"] == 0.65  # type: ignore[index]
+    assert submitted_wfs[2]["7"]["inputs"]["denoise"] == 0.58  # type: ignore[index]
+    assert submitted_wfs[2]["7"]["inputs"]["cfg"] <= 2.8  # type: ignore[index]
 
     created_id = job["created_images"][0]["id"]
 
@@ -612,8 +619,165 @@ def test_two_char_helpers_and_pipeline_and_pro4500_default(tmp_path: Path, monke
     assert rj["status"] == "done"
     assert len(submitted_wfs) == 1
     assert submitted_wfs[0]["10"]["inputs"]["lora_name"] == "tdduy_step1472.safetensors"  # type: ignore[index]
-    assert submitted_wfs[0]["7"]["inputs"]["denoise"] == 0.65  # type: ignore[index]
+    assert submitted_wfs[0]["7"]["inputs"]["denoise"] == 0.58  # type: ignore[index]
+    assert submitted_wfs[0]["7"]["inputs"]["cfg"] <= 2.8  # type: ignore[index]
     assert len(list_all_studio_images(s)) == 2
+
+
+def test_studio_local_inpaint_and_klein_mask_inversion(tmp_path: Path) -> None:
+    import io
+    import json
+    from PIL import Image, ImageDraw
+    from backend.db import create_studio_image
+    from backend.models import StudioInpaintRequest
+    import backend.services.studio_service as ss
+
+    # 1. Klein alpha inversion flips painted 255 -> 0 and empty 0 -> 255
+    mask_rgba = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    ImageDraw.Draw(mask_rgba).rectangle((16, 16, 48, 48), fill=(79, 140, 255, 255))
+    mbuf = io.BytesIO()
+    mask_rgba.save(mbuf, format="PNG")
+    inv_bytes = ss._invert_mask_alpha_for_comfy(mbuf.getvalue())
+    with Image.open(io.BytesIO(inv_bytes)) as inv_im:
+        assert inv_im.getpixel((32, 32))[3] == 0
+        assert inv_im.getpixel((2, 2))[3] == 255
+
+    # 2. Local MOSS crop-inpaint
+    s = _settings(tmp_path)
+    init_db(s.db_path)
+    now = utc_now_iso()
+    create_pod_session(
+        s.db_path,
+        {
+            "pod_id": "pod_moss_inp",
+            "name": "tpl-studio-moss",
+            "gpu_id": "NVIDIA RTX PRO 4500 Blackwell",
+            "cloud": "SECURE",
+            "hourly_rate_usd": 0.72,
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "agent_token": "tok_inp",
+            "comfy_url": "https://pod_moss_inp-8188.proxy.runpod.net",
+            "agent_url": "https://pod_moss_inp-8189.proxy.runpod.net",
+            "status": "ready",
+            "disk_gb": 45,
+            "auto_stop_at": now,
+            "idle_terminate_minutes": 8,
+            "created_at": now,
+            "last_activity_at": now,
+        },
+    )
+
+    img_dir = ss.studio_images_dir(s.db_path)
+    base_img = Image.new("RGB", (896, 640), (40, 50, 60))
+    orig_path = img_dir / "src_hand.png"
+    base_img.save(orig_path, format="PNG")
+    orig_row = create_studio_image(
+        s.db_path,
+        {
+            "filename": "src_hand.png",
+            "mode": "create",
+            "preset_id": "moss-image-sft-int8",
+            "preset_name": "MOSS-Image SFT (INT8)",
+            "prompt": "A 35mm film still in a dim wood train compartment at night",
+            "negative_prompt": "",
+            "loras": [{"id": 12, "name": "trieudang_moss (step 1260)", "filename": "trieudang_moss_step1260.safetensors", "strength": 1.2}],
+            "width": 896,
+            "height": 640,
+            "steps": 30,
+            "cfg": 4.0,
+            "seed": 4242,
+        },
+    )
+
+    # Painted hand region mask
+    hand_mask = Image.new("RGBA", (896, 640), (0, 0, 0, 0))
+    ImageDraw.Draw(hand_mask).ellipse((360, 260, 480, 380), fill=(79, 140, 255, 255))
+    hbuf = io.BytesIO()
+    hand_mask.save(hbuf, format="PNG")
+    hand_mask_b64 = "data:image/png;base64," + base64.b64encode(hbuf.getvalue()).decode("ascii")
+
+    # Empty mask should return HTTP 400
+    empty_mask = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    ebuf = io.BytesIO()
+    empty_mask.save(ebuf, format="PNG")
+    empty_b64 = "data:image/png;base64," + base64.b64encode(ebuf.getvalue()).decode("ascii")
+    app.dependency_overrides[get_settings] = lambda: s
+    try:
+        client = TestClient(app)
+        r_bad = client.post(f"/api/studio/images/{orig_row['id']}/inpaint", json={"mask_image_b64": empty_b64})
+        assert r_bad.status_code == 400
+    finally:
+        app.dependency_overrides.clear()
+
+    # Redrawn patch color distinctly different inside mask
+    redrawn_patch = Image.new("RGB", (768, 768), (200, 140, 110))
+    rbuf = io.BytesIO()
+    redrawn_patch.save(rbuf, format="PNG")
+    redrawn_bytes = rbuf.getvalue()
+
+    submitted_wfs: list[dict[str, object]] = []
+    call_n = {"n": 0}
+
+    def comfy_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/object_info/UNETLoader":
+            return httpx.Response(200, json={"UNETLoader": {"input": {"required": {"unet_name": [["snofs_moss_int8_convrot.safetensors"]]}}}})
+        if req.url.path == "/object_info/CLIPLoader":
+            return httpx.Response(200, json={"CLIPLoader": {"input": {"required": {"clip_name": [["qwen3.5_9b.safetensors"]]}}}})
+        if req.url.path == "/object_info/VAELoader":
+            return httpx.Response(200, json={"VAELoader": {"input": {"required": {"vae_name": [["flux2-vae.safetensors"]]}}}})
+        if req.url.path == "/object_info/LoraLoaderModelOnly":
+            return httpx.Response(200, json={"LoraLoaderModelOnly": {"input": {"required": {"lora_name": [[]]}}}})
+        if req.url.path == "/object_info/SkipLayerGuidanceDiTSimple":
+            return httpx.Response(200, json={"SkipLayerGuidanceDiTSimple": {}})
+        if req.url.path == "/upload/image":
+            return httpx.Response(200, json={"name": "up_inp.png", "subfolder": ""})
+        if req.url.path == "/prompt":
+            call_n["n"] += 1
+            submitted_wfs.append(json.loads(req.content.decode())["prompt"])
+            return httpx.Response(200, json={"prompt_id": f"p_inp_{call_n['n']}"})
+        if req.url.path.startswith("/history/p_inp_"):
+            pid = req.url.path.split("/")[-1]
+            return httpx.Response(200, json={pid: {"status": {"status_str": "success"}, "outputs": {"9": {"images": [{"filename": "o.png", "subfolder": "", "type": "output"}]}}}})
+        if req.url.path == "/view":
+            return httpx.Response(200, content=redrawn_bytes, headers={"content-type": "image/png"})
+        return httpx.Response(404)
+
+    job = ss.start_studio_inpaint(
+        s,
+        orig_row["id"],
+        StudioInpaintRequest(
+            mask_image_b64=hand_mask_b64,
+            prompt="natural slender woman hand with five fingers",
+            denoise=0.70,
+            count=2,
+            crop_size=768,
+            pod_id="pod_moss_inp",
+        ),
+        comfy_transport=httpx.MockTransport(comfy_handler),
+        sync_for_test=True,
+    )
+    assert job["status"] == "done", job.get("errors")
+    assert job["completed"] == 2
+    assert len(submitted_wfs) == 2
+    # Local inpaint uses NO LoRA nodes so faces don't bleed into hands
+    assert "10" not in submitted_wfs[0]
+    assert submitted_wfs[0]["7"]["inputs"]["denoise"] == 0.70  # type: ignore[index]
+    assert "train" in submitted_wfs[0]["4"]["inputs"]["text"].lower()  # type: ignore[index]
+
+    edits = list_all_studio_images(s, mode="edit")
+    assert len(edits) == 2
+    for ed in edits:
+        assert ed["filename"].startswith("inpaint_")
+        assert ed["source_image_id"] == orig_row["id"]
+        assert ed["loras"][0]["name"] == "trieudang_moss (step 1260)"
+        with Image.open(img_dir / ed["filename"]) as out_im:
+            assert out_im.size == (896, 640)
+            # Center of mask updated
+            assert out_im.getpixel((420, 320)) != (40, 50, 60)
+            # Far outside pixels bit-for-bit preserved
+            assert out_im.getpixel((10, 10)) == (40, 50, 60)
+            assert out_im.getpixel((880, 620)) == (40, 50, 60)
 
 
 def test_multi_character_studio_likeness_matches_each_face(tmp_path: Path, monkeypatch) -> None:

@@ -14,6 +14,7 @@ from backend.models import (
     StudioGenerateRequest,
     StudioHiresRequest,
     StudioImageOut,
+    StudioInpaintRequest,
 )
 from backend.services.face_likeness import score_studio_images_likeness
 from backend.services.nsfw_detector import scan_unclassified_studio_images
@@ -27,6 +28,7 @@ from backend.services.studio_service import (
     start_studio_face_redraw,
     start_studio_generation,
     start_studio_hires,
+    start_studio_inpaint,
 )
 
 router = APIRouter(prefix="/api/studio", tags=["studio"])
@@ -148,6 +150,24 @@ def api_face_redraw_studio_image(
 ) -> dict[str, Any]:
     try:
         return start_studio_face_redraw(settings, image_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/images/{image_id}/inpaint")
+def api_inpaint_studio_image(
+    image_id: int,
+    payload: StudioInpaintRequest,
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    try:
+        return start_studio_inpaint(settings, image_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except FileNotFoundError as exc:

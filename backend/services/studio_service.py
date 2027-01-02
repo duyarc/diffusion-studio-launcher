@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import httpx
+import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 from backend.config import Settings
@@ -34,6 +35,7 @@ from backend.models import (
     StudioFaceRedrawRequest,
     StudioGenerateRequest,
     StudioHiresRequest,
+    StudioInpaintRequest,
 )
 from backend.services.caption_service import extract_dataset_appearance_profile
 from backend.services.comfy_client import (
@@ -421,13 +423,14 @@ def start_studio_generation(
                                         models=models,
                                         steps=use_steps,
                                         cfg=use_cfg,
-                                        denoise=0.65,
+                                        denoise=0.58,
                                         crop_size=768,
                                         seed=use_seed,
                                         use_lora_bypass=use_lora_bypass,
                                         use_slg=use_slg,
                                         status_cb=_set_p2_label,
                                         all_scene_bboxes=[f["bbox"] for f in faces],
+                                        scene_prompt=req.prompt.strip(),
                                     )
                                     out_path.write_bytes(png_bytes)
                         is_nsfw, nsfw_score = _detect_nsfw_safe(settings.db_path, out_path)
@@ -465,7 +468,8 @@ def start_studio_generation(
                 src_name = client.upload_image(f"studio_src_{uuid.uuid4().hex[:6]}.{source_ext}", source_bytes, content_type=src_mime)
                 mask_name: str | None = None
                 if mask_bytes:
-                    mask_name = client.upload_image(f"studio_mask_{uuid.uuid4().hex[:6]}.png", mask_bytes, content_type="image/png")
+                    upload_mask_bytes = _invert_mask_alpha_for_comfy(mask_bytes)
+                    mask_name = client.upload_image(f"studio_mask_{uuid.uuid4().hex[:6]}.png", upload_mask_bytes, content_type="image/png")
 
                 for idx in range(int(req.count)):
                     if cancel_ev.is_set():
@@ -840,6 +844,186 @@ def _rewrite_pass1_two_char_prompt(prompt: str, profiles: list[dict[str, str]]) 
     return re.sub(r"\s{2,}", " ", out).strip()
 
 
+_PASS2_LIGHTING_KEYWORDS = (
+    "35mm", "film", "grain", "light", "lamp", "sun", "night", "dawn", "dusk",
+    "golden", "shadow", "warm", "cool", "neon", "window", "candle", "moody",
+    "dim", "bright", "overcast", "editorial", "cinematic", "vintage", "rooftop",
+    "train", "cafe", "bedroom", "outdoor", "indoor", "rain", "bokeh", "flash",
+)
+
+_PASS2_APPEARANCE_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (r"\bluminous\s+fair\s+ivory\s+skin\b", "natural fair skin with subtle pores and realistic skin texture"),
+    (r"\bfair\s+ivory\s+skin\b", "natural fair skin with subtle pores and realistic skin texture"),
+    (r"\bluminous\b", "natural"),
+    (r"\bporcelain\b", "natural"),
+    (r"\bivory\b", "fair"),
+    (r"\bsilky\b", "natural"),
+    (r"\bplush\b", "soft"),
+    (r"\bflawless\b", "natural"),
+    (r"\bairbrushed\b", "unretouched"),
+    (r"\bphotorealistic\b", "candid film photograph"),
+)
+
+_PASS2_NEGATIVE_PROMPT = (
+    "plastic skin, waxy skin, airbrushed, smooth doll face, beauty filter, "
+    "over-smoothed, porcelain skin, CGI, 3d render, worst quality, blurry, watermark, distorted face"
+)
+
+
+def _sanitize_pass2_appearance(text: str) -> str:
+    out = str(text or "").strip()
+    if not out:
+        return ""
+    for pat, repl in _PASS2_APPEARANCE_REPLACEMENTS:
+        out = re.sub(pat, repl, out, flags=re.IGNORECASE)
+    return re.sub(r"\s{2,}", " ", out).strip()
+
+
+def _extract_scene_lighting_cue(scene_prompt: str, trigger_words: list[str] | None = None) -> str:
+    raw = str(scene_prompt or "").strip()
+    if not raw:
+        return "matching surrounding scene lighting and natural film grain"
+    tw_list = [str(w).strip() for w in (trigger_words or []) if str(w).strip()]
+    clauses = re.split(r"[.;\n,]+", raw)
+    matched: list[str] = []
+    seen: set[str] = set()
+    total_len = 0
+    for c in clauses:
+        cl = c.strip()
+        if not cl:
+            continue
+        low = cl.lower()
+        if not any(k in low for k in _PASS2_LIGHTING_KEYWORDS):
+            continue
+        for tw in tw_list:
+            cl = re.sub(rf"\b{re.escape(tw)}\b", "", cl, flags=re.IGNORECASE)
+        cl = re.sub(r"\s{2,}", " ", cl).strip(" ,.-")
+        if not cl:
+            continue
+        key = cl.lower()
+        if key in seen:
+            continue
+        if total_len + len(cl) > 200 and matched:
+            break
+        seen.add(key)
+        matched.append(cl)
+        total_len += len(cl) + 2
+    if not matched:
+        return "matching surrounding scene lighting and natural film grain"
+    return ", ".join(matched)
+
+
+def _match_patch_color_to_reference(
+    patch: Image.Image,
+    ref: Image.Image,
+    region_mask: Image.Image,
+    *,
+    strength: float = 0.45,
+) -> Image.Image:
+    p_arr = np.asarray(patch.convert("RGB"), dtype=np.float32)
+    r_arr = np.asarray(ref.convert("RGB").resize(patch.size, Image.Resampling.LANCZOS), dtype=np.float32)
+    m_arr = np.asarray(region_mask.convert("L").resize(patch.size, Image.Resampling.NEAREST)) > 128
+    if int(m_arr.sum()) < 32:
+        return patch
+    p_sel = p_arr[m_arr]
+    r_sel = r_arr[m_arr]
+    p_std = p_sel.std(axis=0)
+    r_std = r_sel.std(axis=0)
+    if float(r_std.mean()) < 3.0 or float(p_std.mean()) < 3.0:
+        return patch
+    p_mean = p_sel.mean(axis=0)
+    r_mean = r_sel.mean(axis=0)
+    scale = np.clip(r_std / np.maximum(p_std, 1.0), 0.75, 1.35)
+    matched = (p_arr - p_mean) * scale + r_mean
+    blended = np.clip(p_arr * (1.0 - float(strength)) + matched * float(strength), 0.0, 255.0).astype(np.uint8)
+    return Image.fromarray(blended, mode="RGB")
+
+
+def _invert_mask_alpha_for_comfy(mask_bytes: bytes) -> bytes:
+    """ComfyUI LoadImageMask(channel='alpha') reads (1 - alpha); invert browser mask alpha."""
+    try:
+        with Image.open(io.BytesIO(mask_bytes)) as im:
+            rgba = im.convert("RGBA")
+            r, g, b, a = rgba.split()
+            inv_a = ImageOps.invert(a)
+            out_img = Image.merge("RGBA", (r, g, b, inv_a))
+        buf = io.BytesIO()
+        out_img.save(buf, format="PNG")
+        return buf.getvalue()
+    except Exception:
+        return mask_bytes
+
+
+def _decode_and_crop_mask_region(
+    img: Image.Image,
+    mask_bytes: bytes,
+    *,
+    target_size: int = 768,
+    pad_scale: float = 2.2,
+) -> tuple[Image.Image, Image.Image, tuple[int, int, int, int]]:
+    """Extract painted mask region, crop a square context window around it, and feather the mask."""
+    w, h = img.size
+    with Image.open(io.BytesIO(mask_bytes)) as raw_mask:
+        if "A" in raw_mask.getbands():
+            alpha = raw_mask.getchannel("A")
+        else:
+            alpha = raw_mask.convert("L")
+        mask_l = alpha.resize((w, h), Image.Resampling.LANCZOS)
+    mask_arr = np.asarray(mask_l) > 16
+    ys, xs = np.where(mask_arr)
+    if len(xs) == 0 or len(ys) == 0:
+        raise ValueError("Chưa tô vùng cần sửa trên ảnh.")
+    mx1, mx2 = int(xs.min()), int(xs.max())
+    my1, my2 = int(ys.min()), int(ys.max())
+    mw = max(16.0, float(mx2 - mx1 + 1))
+    mh = max(16.0, float(my2 - my1 + 1))
+    cx = (mx1 + mx2) * 0.5
+    cy = (my1 + my2) * 0.5
+    side = min(float(min(w, h)), max(max(mw, mh) * float(pad_scale), 256.0))
+    half = side * 0.5
+    left = cx - half
+    top = cy - half
+    if left < 0:
+        left = 0.0
+    if top < 0:
+        top = 0.0
+    if left + side > w:
+        left = float(w) - side
+    if top + side > h:
+        top = float(h) - side
+    ix1 = max(0, int(round(left)))
+    iy1 = max(0, int(round(top)))
+    ix2 = min(w, max(ix1 + 16, int(round(left + side))))
+    iy2 = min(h, max(iy1 + 16, int(round(top + side))))
+    cw = max(1, ix2 - ix1)
+    ch = max(1, iy2 - iy1)
+    t_size = max(512, min(1024, (int(target_size) // 16) * 16))
+    crop_pil = img.crop((ix1, iy1, ix2, iy2)).resize((t_size, t_size), Image.Resampling.LANCZOS)
+    mask_crop_l = mask_l.crop((ix1, iy1, ix2, iy2))
+    blur_r = max(4, int(min(cw, ch) * 0.035))
+    mask_crop_l = mask_crop_l.filter(ImageFilter.GaussianBlur(radius=blur_r))
+    return crop_pil, mask_crop_l, (ix1, iy1, ix2, iy2)
+
+
+def _composite_masked_crop(
+    base_img: Image.Image,
+    redrawn_crop: Image.Image,
+    crop_box: tuple[int, int, int, int],
+    mask_crop_l: Image.Image,
+) -> Image.Image:
+    """Blend redrawn crop back strictly inside mask_crop_l, keeping exterior pixels bit-identical."""
+    ix1, iy1, ix2, iy2 = crop_box
+    cw = max(1, ix2 - ix1)
+    ch = max(1, iy2 - iy1)
+    patch = redrawn_crop.convert("RGB").resize((cw, ch), Image.Resampling.LANCZOS)
+    base_region = base_img.crop((ix1, iy1, ix2, iy2))
+    border_mask = ImageOps.invert(mask_crop_l.convert("L"))
+    patch = _match_patch_color_to_reference(patch, base_region, border_mask, strength=0.35)
+    out = base_img.copy()
+    out.paste(patch, (ix1, iy1), mask_crop_l.convert("L"))
+    return out
+
+
 def _bbox_iou(a: list[float], b: list[float]) -> float:
     ax1, ay1, ax2, ay2 = [float(v) for v in a]
     bx1, by1, bx2, by2 = [float(v) for v in b]
@@ -975,6 +1159,8 @@ def _composite_face_crop(
                 gdraw_hard.rectangle((hx1, hy1, hx2, hy2), fill=0)
         mask = ImageChops.multiply(mask, guard)
 
+    base_region = base_img.crop((ix1, iy1, ix2, iy2))
+    patch = _match_patch_color_to_reference(patch, base_region, mask, strength=0.45)
     out = base_img.copy()
     out.paste(patch, (ix1, iy1), mask)
     return out
@@ -996,6 +1182,7 @@ def _run_face_redraw_passes(
     status_cb: Callable[[str], None] | None = None,
     all_scene_bboxes: list[list[float]] | None = None,
     crop_source_img: Image.Image | None = None,
+    scene_prompt: str = "",
 ) -> bytes:
     """Run sequential single-LoRA img2img redraws from a clean base image and composite without overlap."""
     working = base_img.convert("RGB").copy()
@@ -1005,6 +1192,9 @@ def _run_face_redraw_passes(
     else:
         source_clean = working.copy()
     scene_boxes = list(all_scene_bboxes) if all_scene_bboxes else [b for b, _, _ in targets_with_profiles]
+    pass2_cfg = min(float(cfg), 2.8)
+    tw_all = [str(p.get("trigger_word") or "") for _, _, p in targets_with_profiles]
+    lighting_cue = _extract_scene_lighting_cue(scene_prompt, tw_all)
     total = len(targets_with_profiles)
     for i, (bbox, lora_item, profile) in enumerate(targets_with_profiles):
         if status_cb:
@@ -1027,8 +1217,9 @@ def _run_face_redraw_passes(
         p_parts = [
             str(profile.get("trigger_word") or "").strip(),
             str(profile.get("subject_class") or "").strip(),
-            str(profile.get("appearance_profile") or "").strip().rstrip("."),
-            "natural skin texture, matching scene lighting, sharp focus on eyes, photorealistic",
+            _sanitize_pass2_appearance(str(profile.get("appearance_profile") or "")).rstrip("."),
+            lighting_cue,
+            "raw candid photograph, natural skin pores, unretouched realistic skin texture, subtle imperfections, sharp focus on eyes",
         ]
         face_prompt = ", ".join(p for p in p_parts if p)
         wf = build_moss_hires_workflow(
@@ -1037,12 +1228,12 @@ def _run_face_redraw_passes(
             vae_name=models["vae_name"],
             source_filename=up_name,
             prompt=face_prompt,
-            negative_prompt="worst quality, blurry, watermark, distorted face",
+            negative_prompt=_PASS2_NEGATIVE_PROMPT,
             loras=[lora_item],
             width=crop_pil.size[0],
             height=crop_pil.size[1],
             steps=steps,
-            cfg=cfg,
+            cfg=pass2_cfg,
             denoise=float(denoise),
             seed=int(seed) + i + 1,
             use_lora_bypass=use_lora_bypass,
@@ -1251,6 +1442,7 @@ def start_studio_face_redraw(
                 status_cb=_set_lbl,
                 all_scene_bboxes=all_scene_bboxes,
                 crop_source_img=crop_source_img,
+                scene_prompt=str(src_row.get("prompt") or ""),
             )
             fname = f"faces_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
             out_path = img_dir / fname
@@ -1291,6 +1483,176 @@ def start_studio_face_redraw(
         _run()
     else:
         t = threading.Thread(target=_run, daemon=True, name="studio-face-redraw")
+        t.start()
+
+    return get_studio_job_status() or {}
+
+
+def start_studio_inpaint(
+    settings: Settings,
+    image_id: int,
+    req: StudioInpaintRequest,
+    *,
+    comfy_transport: httpx.BaseTransport | None = None,
+    sync_for_test: bool = False,
+) -> dict[str, Any]:
+    """Run local masked MOSS crop-inpaint on the active MOSS Pod and save new Gallery image(s)."""
+    global _STUDIO_JOB
+    with _STUDIO_LOCK:
+        if _STUDIO_JOB and _STUDIO_JOB.get("status") in ("running", "cancelling"):
+            raise RuntimeError("Đang xử lý ảnh khác, vui lòng chờ xong hoặc dừng trước.")
+
+    src_row = get_studio_image(settings.db_path, image_id)
+    if not src_row:
+        raise KeyError("Không tìm thấy ảnh gốc trong Gallery.")
+    src_path = resolve_safe_studio_file(settings.db_path, src_row["filename"])
+    if not src_path.exists():
+        raise FileNotFoundError("File ảnh gốc không còn trên ổ đĩa.")
+
+    mask_bytes, _ = _decode_data_url(req.mask_image_b64)
+    with Image.open(src_path) as pil_src:
+        src_img = ImageOps.exif_transpose(pil_src).convert("RGB")
+    crop_pil, mask_crop_l, crop_box = _decode_and_crop_mask_region(
+        src_img,
+        mask_bytes,
+        target_size=int(req.crop_size),
+    )
+
+    pod_id, comfy_url = _resolve_studio_pod(settings, req.pod_id)
+
+    cancel_ev = threading.Event()
+    job_state: dict[str, Any] = {
+        "job_id": uuid.uuid4().hex[:10],
+        "mode": "edit",
+        "pod_id": pod_id,
+        "status": "running",
+        "completed": 0,
+        "total": int(req.count),
+        "current_label": f"Đang sửa vùng (1/{req.count})...",
+        "errors": [],
+        "created_images": [],
+        "cancel_event": cancel_ev,
+    }
+    with _STUDIO_LOCK:
+        _STUDIO_JOB = job_state
+
+    def _run() -> None:
+        img_dir = studio_images_dir(settings.db_path)
+        try:
+            client = ComfyClient(comfy_url, transport=comfy_transport)
+            models = client.detect_moss_models()
+            use_lora_bypass = bool(
+                any(k in models["unet_name"].lower() for k in ("int8", "convrot", "fp8"))
+                and models.get("supports_lora_bypass")
+            )
+            use_slg = bool(models.get("supports_slg"))
+            crop_buf = io.BytesIO()
+            crop_pil.save(crop_buf, format="PNG")
+            up_name = client.upload_image(
+                f"studio_inpaint_{uuid.uuid4().hex[:6]}.png",
+                crop_buf.getvalue(),
+                content_type="image/png",
+            )
+            lighting_cue = _extract_scene_lighting_cue(str(src_row.get("prompt") or ""))
+            user_prompt = req.prompt.strip()
+            if user_prompt:
+                inpaint_prompt = (
+                    f"{user_prompt.rstrip('.')}, {lighting_cue}, "
+                    "raw candid photograph, natural anatomy, realistic texture, seamless lighting and film grain"
+                )
+            else:
+                inpaint_prompt = (
+                    "natural realistic human hand with five well-proportioned fingers, natural skin texture, "
+                    f"{lighting_cue}, raw candid photograph, seamless lighting and film grain"
+                )
+            neg_base = (
+                "extra fingers, fused fingers, deformed hand, mutated hands, missing fingers, "
+                "bad anatomy, plastic skin, waxy, blurry, watermark"
+            )
+            neg_prompt = f"{neg_base}, {req.negative_prompt.strip()}" if req.negative_prompt.strip() else neg_base
+            use_steps = int(req.steps or (30 if use_slg else 25))
+            use_cfg = min(float(req.cfg or 3.0), 3.2)
+            base_seed = int(req.seed) if req.seed is not None else random.randint(1, 2**31 - 1)
+            orig_loras = list(src_row.get("loras") or [])
+
+            for idx in range(int(req.count)):
+                if cancel_ev.is_set():
+                    with _STUDIO_LOCK:
+                        job_state["status"] = "cancelled"
+                        job_state["current_label"] = "Đã dừng"
+                    return
+                with _STUDIO_LOCK:
+                    job_state["current_label"] = f"Đang sửa vùng ({idx + 1}/{req.count})..."
+                use_seed = base_seed + idx
+                wf = build_moss_hires_workflow(
+                    unet_name=models["unet_name"],
+                    clip_name=models["clip_name"],
+                    vae_name=models["vae_name"],
+                    source_filename=up_name,
+                    prompt=inpaint_prompt,
+                    negative_prompt=neg_prompt,
+                    loras=[],
+                    width=crop_pil.size[0],
+                    height=crop_pil.size[1],
+                    steps=use_steps,
+                    cfg=use_cfg,
+                    denoise=float(req.denoise),
+                    seed=use_seed,
+                    use_lora_bypass=use_lora_bypass,
+                    use_slg=use_slg,
+                    sampler_name=("res_multistep" if use_slg else "er_sde"),
+                )
+                try:
+                    redrawn_bytes = client.queue_and_fetch_image(wf)
+                    with Image.open(io.BytesIO(redrawn_bytes)) as redrawn_pil:
+                        composited = _composite_masked_crop(src_img, redrawn_pil, crop_box, mask_crop_l)
+                    out_buf = io.BytesIO()
+                    composited.save(out_buf, format="PNG")
+                    fname = f"inpaint_{int(time.time())}_{uuid.uuid4().hex[:6]}.png"
+                    out_path = img_dir / fname
+                    out_path.write_bytes(out_buf.getvalue())
+                    is_nsfw, nsfw_score = _detect_nsfw_safe(settings.db_path, out_path)
+                    row = create_studio_image(
+                        settings.db_path,
+                        {
+                            "filename": fname,
+                            "mode": "edit",
+                            "preset_id": src_row["preset_id"],
+                            "preset_name": src_row["preset_name"],
+                            "prompt": user_prompt or str(src_row.get("prompt") or ""),
+                            "negative_prompt": req.negative_prompt.strip(),
+                            "loras": orig_loras,
+                            "width": int(src_img.size[0]),
+                            "height": int(src_img.size[1]),
+                            "steps": use_steps,
+                            "cfg": use_cfg,
+                            "seed": use_seed,
+                            "source_image_id": image_id,
+                            "is_nsfw": is_nsfw,
+                            "nsfw_score": nsfw_score,
+                        },
+                    )
+                    with _STUDIO_LOCK:
+                        job_state["created_images"].append(decorate_studio_image(row))
+                except Exception as exc:
+                    with _STUDIO_LOCK:
+                        job_state["errors"].append(str(exc))
+                with _STUDIO_LOCK:
+                    job_state["completed"] = idx + 1
+
+            with _STUDIO_LOCK:
+                job_state["status"] = "done" if not job_state["errors"] else "done_with_errors"
+                job_state["current_label"] = "Hoàn tất"
+        except Exception as exc:
+            with _STUDIO_LOCK:
+                job_state["status"] = "failed"
+                job_state["current_label"] = str(exc)
+                job_state["errors"].append(str(exc))
+
+    if sync_for_test:
+        _run()
+    else:
+        t = threading.Thread(target=_run, daemon=True, name="studio-inpaint")
         t.start()
 
     return get_studio_job_status() or {}

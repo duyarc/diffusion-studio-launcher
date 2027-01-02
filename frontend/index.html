@@ -3000,25 +3000,57 @@
 
   <!-- Region Brush Mask Modal -->
   <div id="brush-modal-overlay" class="overlay" onclick="if(event.target===this)closeBrushModal()">
-    <div class="modal" style="max-width:700px;" role="dialog" aria-modal="true" aria-label="Cọ chọn vùng sửa">
+    <div class="modal" style="max-width:740px;width:94vw;" role="dialog" aria-modal="true" aria-label="Cọ chọn vùng sửa">
       <div class="modal-head">
-        <h3>Cọ vùng cần sửa</h3>
+        <h3 id="brush-modal-title">Cọ vùng cần sửa</h3>
         <button class="btn-ghost btn-icon" aria-label="Đóng" onclick="closeBrushModal()">×</button>
       </div>
       <div class="modal-body" style="text-align:center;">
-        <div class="row-flex" style="justify-content:center;margin-bottom:10px;">
-          <span class="muted" style="font-size:12px;">Cỡ cọ</span>
-          <input id="brush-size" type="range" min="12" max="96" value="40" style="width:160px;accent-color:var(--accent);" />
+        <div class="row-flex" style="justify-content:center;flex-wrap:wrap;gap:12px;margin-bottom:10px;">
+          <div class="row-flex" style="gap:6px;">
+            <span class="muted" style="font-size:12px;">Cỡ cọ</span>
+            <input id="brush-size" type="range" min="12" max="96" value="40" style="width:120px;accent-color:var(--accent);" />
+          </div>
+          <div id="brush-inpaint-opts" class="row-flex" style="display:none;gap:10px;align-items:center;">
+            <div class="row-flex" style="gap:6px;">
+              <span class="muted" style="font-size:12px;">Denoise</span>
+              <input id="brush-inpaint-denoise" type="range" min="0.45" max="0.90" step="0.05" value="0.70" style="width:96px;accent-color:var(--accent);" oninput="if($('brush-inpaint-denoise-val'))$('brush-inpaint-denoise-val').textContent=Number(this.value).toFixed(2)" />
+              <span id="brush-inpaint-denoise-val" class="mono muted" style="font-size:11.5px;min-width:30px;">0.70</span>
+            </div>
+            <div class="row-flex" style="gap:5px;">
+              <span class="muted" style="font-size:12px;">Phương án</span>
+              <select id="brush-inpaint-count" style="width:auto;padding:3px 7px;font-size:12px;">
+                <option value="1">1 ảnh</option>
+                <option value="2" selected>2 ảnh</option>
+              </select>
+            </div>
+          </div>
           <button class="btn-sm" type="button" onclick="clearBrushStrokes()">Xóa nét</button>
         </div>
         <div class="brush-canvas-wrap">
           <canvas id="brush-bg-canvas"></canvas>
           <canvas id="brush-mask-canvas"></canvas>
         </div>
+        <div id="brush-inpaint-prompt-wrap" style="display:none;margin-top:10px;text-align:left;">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
+            <button class="btn-ghost btn-sm" type="button" style="padding:2px 8px;font-size:11.5px;" onclick="$('brush-inpaint-prompt').value='natural slender hand with five realistic well-proportioned fingers, natural skin texture'">Sửa bàn tay</button>
+            <button class="btn-ghost btn-sm" type="button" style="padding:2px 8px;font-size:11.5px;" onclick="$('brush-inpaint-prompt').value='clean natural matching background texture, seamless'">Xóa vật thừa</button>
+          </div>
+          <input id="brush-inpaint-prompt" type="text" placeholder="Mô tả vùng cần sửa (để trống = tự sửa bàn tay 5 ngón tự nhiên)..." onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();submitLightboxInpaint();}" />
+        </div>
       </div>
       <div class="modal-foot">
-        <button class="btn-ghost" type="button" onclick="clearStudioMaskAndClose()">Bỏ vùng chọn</button>
-        <button class="btn-primary" type="button" onclick="applyBrushMask()">Áp dụng vùng</button>
+        <div id="brush-foot-edit" class="row-flex" style="width:100%;justify-content:flex-end;gap:8px;">
+          <button class="btn-ghost" type="button" onclick="clearStudioMaskAndClose()">Bỏ vùng chọn</button>
+          <button class="btn-primary" type="button" onclick="applyBrushMask()">Áp dụng vùng</button>
+        </div>
+        <div id="brush-foot-inpaint" class="row-flex" style="display:none;width:100%;justify-content:space-between;align-items:center;gap:8px;">
+          <button class="btn-ghost btn-sm" type="button" title="Chuyển sang chế độ sửa lớn bằng FLUX.2 Klein 9B (cần bật Pod thứ 2)" onclick="switchBrushInpaintToKlein()">Klein Edit</button>
+          <div class="row-flex" style="gap:8px;">
+            <button class="btn-ghost" type="button" onclick="closeBrushModal()">Hủy</button>
+            <button class="btn-primary" type="button" onclick="submitLightboxInpaint()">Sửa vùng</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -3936,6 +3968,8 @@
             state.pendingAutoStudio = null;
             if (pend.hiresImageId) {
               _triggerStudioHires(pend.hiresImageId, live.session.pod_id);
+            } else if (pend.inpaintImageId) {
+              _triggerStudioInpaint(pend.inpaintImageId, pend.inpaintPayload, live.session.pod_id);
             } else {
               _triggerStudioGenerate({ ...pend, pod_id: live.session.pod_id });
             }
@@ -4815,7 +4849,7 @@
         <div class="lb-toolbar">
           ${hiresBtn}
           <button type="button" class="lb-tool-btn" title="Vẽ lại mặt" aria-label="Vẽ lại mặt" onclick="openLightboxFaceRedraw(${im.id})"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg></button>
-          <button type="button" class="lb-tool-btn" title="Sửa ảnh (Inpaint)" aria-label="Sửa ảnh" onclick="closeLightbox();editFromGallery(${im.id})"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>
+          <button type="button" class="lb-tool-btn" title="Sửa vùng bằng cọ (Inpaint ngay trên Pod MOSS)" aria-label="Sửa ảnh" onclick="openLightboxInpaintModal(${im.id})"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>
           <button type="button" class="lb-tool-btn" title="Dùng lại thiết lập (Prompt &amp; LoRA)" aria-label="Dùng lại thiết lập" onclick="reuseStudioImageSettings(${im.id})"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="21" y1="4" x2="14" y2="4"/><line x1="10" y1="4" x2="3" y2="4"/><line x1="21" y1="12" x2="12" y2="12"/><line x1="8" y1="12" x2="3" y2="12"/><line x1="21" y1="20" x2="16" y2="20"/><line x1="12" y1="20" x2="3" y2="20"/><line x1="14" y1="2" x2="14" y2="6"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="16" y1="18" x2="16" y2="22"/></svg></button>
           <span class="lb-tool-sep" aria-hidden="true"></span>
           <a class="lb-tool-btn" href="${esc(im.url)}" download="${esc(im.filename)}" title="Tải ảnh về" aria-label="Tải về"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></a>
@@ -4918,7 +4952,7 @@
             <div class="grid-2">
               <div class="field">
                 <label for="lb-fr-denoise">Denoise</label>
-                <input id="lb-fr-denoise" type="number" step="0.05" min="0.2" max="0.85" value="0.65" />
+                <input id="lb-fr-denoise" type="number" step="0.05" min="0.2" max="0.85" value="0.58" />
               </div>
               <div class="field">
                 <label for="lb-fr-crop">Crop px</label>
@@ -4989,7 +5023,7 @@
         showToast("Chọn LoRA cho ít nhất 1 khuôn mặt.", true);
         return;
       }
-      const denoise = Number($("lb-fr-denoise")?.value || 0.65);
+      const denoise = Number($("lb-fr-denoise")?.value || 0.58);
       const crop_size = Number($("lb-fr-crop")?.value || 768);
       try {
         await loadSessions();
@@ -7791,6 +7825,9 @@
     let _stSearchTimer = null;
     let _brushDrawing = false;
     let _brushHasStrokes = false;
+    let _brushLastPt = null;
+    let _brushMode = "edit"; // "edit" | "inpaint"
+    let _brushInpaintImageId = null;
 
     function setStudioMode(mode) {
       state.studioMode = mode === "edit" ? "edit" : "create";
@@ -8096,11 +8133,35 @@
       reader.readAsDataURL(file);
     }
 
+    function _closestAspectRatioKey(w, h) {
+      const ratio = Number(w || 0) > 0 && Number(h || 0) > 0 ? Number(w) / Number(h) : 0.75;
+      const choices = [
+        ["1:1", 1.0],
+        ["3:4", 3 / 4],
+        ["4:3", 4 / 3],
+        ["9:16", 9 / 16],
+        ["16:9", 16 / 9],
+      ];
+      let best = "3:4";
+      let bestDiff = Infinity;
+      for (const [k, val] of choices) {
+        const d = Math.abs(ratio - val);
+        if (d < bestDiff) {
+          bestDiff = d;
+          best = k;
+        }
+      }
+      return best;
+    }
+
     function editFromGallery(id) {
       const im = state.studioImages.find((x) => x.id === id);
       if (!im) return;
       state.studioEditSource = { id: im.id, url: im.url, b64: null };
       state.studioMaskB64 = null;
+      if ($("st-ratio")) {
+        $("st-ratio").value = _closestAspectRatioKey(im.width, im.height);
+      }
       setStudioMode("edit");
       syncStudioEditPreview();
     }
@@ -8129,9 +8190,20 @@
       drop.style.display = "none";
     }
 
-    // Interactive Region Brush Modal
-    function openBrushModal() {
-      if (!state.studioEditSource?.url) return;
+    // Interactive Region Brush Modal (supports both Tab 3 Klein Edit and Lightbox local MOSS Inpaint)
+    function _setBrushModalMode(mode) {
+      _brushMode = mode === "inpaint" ? "inpaint" : "edit";
+      const isInpaint = _brushMode === "inpaint";
+      if ($("brush-modal-title")) {
+        $("brush-modal-title").textContent = isInpaint ? "Sửa vùng bằng cọ (MOSS)" : "Cọ vùng cần sửa";
+      }
+      if ($("brush-inpaint-opts")) $("brush-inpaint-opts").style.display = isInpaint ? "flex" : "none";
+      if ($("brush-inpaint-prompt-wrap")) $("brush-inpaint-prompt-wrap").style.display = isInpaint ? "block" : "none";
+      if ($("brush-foot-edit")) $("brush-foot-edit").style.display = isInpaint ? "none" : "flex";
+      if ($("brush-foot-inpaint")) $("brush-foot-inpaint").style.display = isInpaint ? "flex" : "none";
+    }
+
+    function _loadBrushCanvasFromUrl(url) {
       const overlay = $("brush-modal-overlay");
       const bg = $("brush-bg-canvas");
       const mk = $("brush-mask-canvas");
@@ -8147,10 +8219,126 @@
         bg.getContext("2d").drawImage(img, 0, 0, w, h);
         mk.getContext("2d").clearRect(0, 0, w, h);
         _brushHasStrokes = false;
+        _brushLastPt = null;
         overlay.classList.add("open");
       };
-      img.src = state.studioEditSource.url;
+      img.src = url;
     }
+
+    function openBrushModal() {
+      if (!state.studioEditSource?.url) return;
+      _brushInpaintImageId = null;
+      _setBrushModalMode("edit");
+      _loadBrushCanvasFromUrl(state.studioEditSource.url);
+    }
+
+    function openLightboxInpaintModal(imageId) {
+      const running = state.studioJob && ["running", "cancelling"].includes(state.studioJob.status);
+      if (running || state.pendingAutoStudio) {
+        return showToast("Đang xử lý ảnh khác, vui lòng chờ xong.", true);
+      }
+      const im = (state.studioImages || []).find((x) => Number(x.id) === Number(imageId));
+      if (!im) return;
+      if (isStudioImageBlurred(im)) {
+        return showToast("Bấm mở ảnh trước khi sửa vùng.", true);
+      }
+      _brushInpaintImageId = im.id;
+      _setBrushModalMode("inpaint");
+      if ($("brush-inpaint-prompt")) $("brush-inpaint-prompt").value = "";
+      if ($("brush-inpaint-denoise")) $("brush-inpaint-denoise").value = "0.70";
+      if ($("brush-inpaint-denoise-val")) $("brush-inpaint-denoise-val").textContent = "0.70";
+      if ($("brush-inpaint-count")) $("brush-inpaint-count").value = "2";
+      _loadBrushCanvasFromUrl(im.url);
+    }
+
+    function switchBrushInpaintToKlein() {
+      const id = _brushInpaintImageId;
+      closeBrushModal();
+      closeLightbox();
+      if (id != null) editFromGallery(id);
+    }
+
+    function _exportBlurredBrushMaskDataUrl() {
+      const mk = $("brush-mask-canvas");
+      const out = document.createElement("canvas");
+      out.width = mk.width;
+      out.height = mk.height;
+      const ctx = out.getContext("2d");
+      ctx.filter = "blur(6px)";
+      ctx.drawImage(mk, 0, 0);
+      return out.toDataURL("image/png");
+    }
+
+    async function submitLightboxInpaint() {
+      const imageId = _brushInpaintImageId;
+      if (imageId == null) return;
+      const running = state.studioJob && ["running", "cancelling"].includes(state.studioJob.status);
+      if (running || state.pendingAutoStudio) {
+        return showToast("Đang xử lý ảnh khác, vui lòng chờ xong.", true);
+      }
+      if (!_brushHasStrokes) {
+        return showToast("Hãy tô cọ lên vùng cần sửa (vd: bàn tay lỗi).", true);
+      }
+      const im = (state.studioImages || []).find((x) => Number(x.id) === Number(imageId));
+      if (!im) return;
+      const payload = {
+        mask_image_b64: _exportBlurredBrushMaskDataUrl(),
+        prompt: ($("brush-inpaint-prompt")?.value || "").trim(),
+        denoise: Number($("brush-inpaint-denoise")?.value || 0.70),
+        count: Number($("brush-inpaint-count")?.value || 2),
+        crop_size: 768,
+      };
+      if (!state.launchingPod) {
+        try { await loadSessions(); } catch {}
+      }
+      const matchPod = state.sessions.find((s) => {
+        if (["terminated", "stopped", "error"].includes(s.status)) return false;
+        const nameLow = String(s.name || "").toLowerCase();
+        if (nameLow.includes("train")) return false;
+        return !String(s.preset_id || "").includes("klein");
+      });
+      closeBrushModal();
+      closeLightbox();
+      if (!matchPod) {
+        state.pendingAutoStudio = { inpaintImageId: im.id, inpaintPayload: payload, preset_id: im.preset_id };
+        renderStudioProgress();
+        const sess = await launchTemplate("tpl-studio-moss", {
+          preset_id: im.preset_id,
+          lora_ids: [],
+        }, { stayOnTab: true, openDrawer: false });
+        if (!sess) {
+          state.pendingAutoStudio = null;
+          renderStudioProgress();
+        }
+        return;
+      }
+      if (matchPod.status !== "ready") {
+        state.pendingAutoStudio = { inpaintImageId: im.id, inpaintPayload: payload, preset_id: im.preset_id };
+        state.activePodId = matchPod.pod_id;
+        startPolling();
+        renderStudioProgress();
+        showToast("Sẽ tự động sửa vùng ngay khi máy sẵn sàng.");
+        return;
+      }
+      await _triggerStudioInpaint(im.id, payload, matchPod.pod_id);
+    }
+
+    async function _triggerStudioInpaint(imageId, payload, podId) {
+      try {
+        state.studioJob = await api(`/api/studio/images/${imageId}/inpaint`, {
+          method: "POST",
+          body: JSON.stringify({ ...payload, pod_id: podId }),
+        });
+        renderStudioProgress();
+        startStudioPolling();
+      } catch (e) {
+        showToast(e.message, true);
+        if (String(e.message || "").includes("Đang tạo ảnh") || String(e.message || "").includes("Đang xử lý")) {
+          syncStudioJobStatus();
+        }
+      }
+    }
+
     function closeBrushModal() {
       $("brush-modal-overlay").classList.remove("open");
     }
@@ -8158,6 +8346,7 @@
       const mk = $("brush-mask-canvas");
       mk.getContext("2d").clearRect(0, 0, mk.width, mk.height);
       _brushHasStrokes = false;
+      _brushLastPt = null;
     }
     function clearStudioMaskAndClose() {
       state.studioMaskB64 = null;
@@ -8171,14 +8360,7 @@
         closeBrushModal();
         return;
       }
-      const mk = $("brush-mask-canvas");
-      const out = document.createElement("canvas");
-      out.width = mk.width;
-      out.height = mk.height;
-      const ctx = out.getContext("2d");
-      ctx.filter = "blur(6px)";
-      ctx.drawImage(mk, 0, 0);
-      state.studioMaskB64 = out.toDataURL("image/png");
+      state.studioMaskB64 = _exportBlurredBrushMaskDataUrl();
       syncStudioEditPreview();
       closeBrushModal();
       showToast("Đã áp dụng vùng sửa.");
@@ -8202,10 +8384,28 @@
         ctx.fill();
         _brushHasStrokes = true;
       };
-      mk.addEventListener("pointerdown", (e) => { _brushDrawing = true; mk.setPointerCapture(e.pointerId); dot(pt(e)); });
-      mk.addEventListener("pointermove", (e) => { if (_brushDrawing) dot(pt(e)); });
-      mk.addEventListener("pointerup", () => { _brushDrawing = false; });
-      mk.addEventListener("pointercancel", () => { _brushDrawing = false; });
+      const strokeTo = (p) => {
+        if (!_brushLastPt) {
+          dot(p);
+        } else {
+          const ctx = mk.getContext("2d");
+          const size = Number($("brush-size").value || 40);
+          ctx.strokeStyle = "#4f8cff";
+          ctx.lineWidth = size;
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          ctx.beginPath();
+          ctx.moveTo(_brushLastPt.x, _brushLastPt.y);
+          ctx.lineTo(p.x, p.y);
+          ctx.stroke();
+          _brushHasStrokes = true;
+        }
+        _brushLastPt = p;
+      };
+      mk.addEventListener("pointerdown", (e) => { _brushDrawing = true; mk.setPointerCapture(e.pointerId); _brushLastPt = null; strokeTo(pt(e)); });
+      mk.addEventListener("pointermove", (e) => { if (_brushDrawing) strokeTo(pt(e)); });
+      mk.addEventListener("pointerup", () => { _brushDrawing = false; _brushLastPt = null; });
+      mk.addEventListener("pointercancel", () => { _brushDrawing = false; _brushLastPt = null; });
     })();
 
     (function wireStudioDropzone() {

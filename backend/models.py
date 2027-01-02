@@ -421,7 +421,20 @@ class FaceRedrawTarget(BaseModel):
 
 class StudioFaceRedrawRequest(BaseModel):
     targets: list[FaceRedrawTarget] = Field(min_length=1, max_length=6)
-    denoise: float = Field(default=0.65, ge=0.2, le=0.85)
+    denoise: float = Field(default=0.58, ge=0.2, le=0.85)
+    crop_size: int = Field(default=768, ge=512, le=1024)
+    steps: int | None = Field(default=None, ge=1, le=80)
+    cfg: float | None = Field(default=None, ge=0.5, le=15.0)
+    seed: int | None = None
+    pod_id: str | None = None
+
+
+class StudioInpaintRequest(BaseModel):
+    mask_image_b64: str = Field(min_length=20)
+    prompt: str = Field(default="", max_length=2000)
+    negative_prompt: str = Field(default="", max_length=1000)
+    denoise: float = Field(default=0.70, ge=0.25, le=0.95)
+    count: int = Field(default=1, ge=1, le=2)
     crop_size: int = Field(default=768, ge=512, le=1024)
     steps: int | None = Field(default=None, ge=1, le=80)
     cfg: float | None = Field(default=None, ge=0.5, le=15.0)
