@@ -639,3 +639,43 @@ def test_extract_and_patch_dataset_appearance_profile(tmp_path: Path) -> None:
         assert patched.json()["appearance_profile"] == "a young man with wavy dark hair and athletic build"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_prepare_dataset_export_bakes_exif_orientation(tmp_path: Path) -> None:
+    import io
+    from PIL import Image
+    from backend.services.dataset_service import prepare_dataset_export
+
+    settings = _settings(tmp_path)
+    init_db(settings.db_path)
+    app.dependency_overrides[get_settings] = lambda: settings
+    try:
+        client = TestClient(app)
+        ds_id = client.post(
+            "/api/datasets",
+            json={"name": "EXIF Test", "trigger_word": "tdduy", "subject_class": "Vietnamese man"},
+        ).json()["id"]
+
+        im = Image.new("RGB", (400, 200), (120, 150, 180))
+        exif = im.getexif()
+        exif[274] = 8  # Rotate 90 CCW on display -> upright size is 200x400
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", exif=exif.tobytes(), quality=95)
+
+        up = client.post(
+            f"/api/datasets/{ds_id}/upload",
+            files=[("files", ("sideways.jpg", buf.getvalue(), "image/jpeg"))],
+            data={"metadata_json": json.dumps([{"is_selected": True, "shot_type": "closeup"}])},
+        )
+        assert up.status_code == 200
+        fname = up.json()[0]["filename"]
+
+        exported = prepare_dataset_export(settings.db_path, ds_id)
+        assert exported["image_count"] == 1
+        out_path = Path(exported["export_dir"]) / fname
+        with Image.open(out_path) as out_im:
+            assert out_im.size == (200, 400)
+            out_exif = out_im.getexif()
+            assert (out_exif.get(274) if out_exif else None) in (None, 1)
+    finally:
+        app.dependency_overrides.clear()

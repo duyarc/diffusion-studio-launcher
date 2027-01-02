@@ -122,6 +122,29 @@ def decorate_image(dataset_id: str, row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _copy_upright_image(src: Path, dst: Path) -> None:
+    """Copy image to dst, physically baking EXIF orientation so trainers never see sideways faces."""
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(src) as im:
+            exif = im.getexif()
+            orient = exif.get(274) if exif else None
+            if orient in (2, 3, 4, 5, 6, 7, 8):
+                fixed = ImageOps.exif_transpose(im)
+                ext = dst.suffix.lower()
+                if ext in (".jpg", ".jpeg"):
+                    if fixed.mode not in ("RGB", "L"):
+                        fixed = fixed.convert("RGB")
+                    fixed.save(dst, format="JPEG", quality=96, subsampling=0)
+                else:
+                    fixed.save(dst)
+                return
+    except Exception:
+        pass
+    shutil.copy2(src, dst)
+
+
 def prepare_dataset_export(db_path: Path, dataset_id: str) -> dict[str, Any]:
     ds = get_dataset(db_path, dataset_id)
     if not ds:
@@ -140,7 +163,7 @@ def prepare_dataset_export(db_path: Path, dataset_id: str) -> dict[str, Any]:
         src = src_dir / im["filename"]
         if not src.exists():
             continue
-        shutil.copy2(src, export_dir / src.name)
+        _copy_upright_image(src, export_dir / src.name)
         caption = (im.get("caption") or "").strip()
         if not caption:
             parts = [trigger]
