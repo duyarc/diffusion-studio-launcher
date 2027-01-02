@@ -2459,6 +2459,7 @@
               <button class="ds-filter-pill" data-f="front" onclick="setDsFilter('front')">Chính diện</button>
               <button class="ds-filter-pill" data-f="three_quarter" onclick="setDsFilter('three_quarter')">3/4</button>
               <button class="ds-filter-pill" data-f="profile" onclick="setDsFilter('profile')">Nghiêng</button>
+              <button id="ds-filter-unselected" class="ds-filter-pill" data-f="unselected" style="display:none;" onclick="setDsFilter('unselected')">Chưa chọn</button>
               <button id="ds-filter-flag" class="ds-filter-pill" data-f="flagged" style="display:none;" onclick="setDsFilter('flagged')">Ngoại lệ</button>
             </div>
           </div>
@@ -4328,7 +4329,15 @@
     }
 
     // --- TAB 1: Dataset & Offline Browser Auto-Triage ---
-    const FLAG_LABELS = { blur: "Mờ", small: "Nhỏ", dup: "Trùng" };
+    const FLAG_LABELS = {
+      blur: "Mờ",
+      small: "Nhỏ",
+      dup: "Trùng",
+      sunglasses: "Kính râm",
+      multi_face: "Dính người khác",
+      extreme_ar: "Tỷ lệ dẹt",
+      glare: "Chói kính",
+    };
     const ANGLE_LABELS = { front: "Chính diện", three_quarter: "3/4", profile: "Nghiêng" };
     const SHOT_LABELS = { closeup: "Cận mặt", medium: "Bán thân", full: "Toàn thân" };
 
@@ -5210,7 +5219,8 @@
       front: { label: "Chính diện", min: 8, max: 12, hint: "Nhìn thẳng — tránh lặp cùng bối cảnh/trang phục", match: (i) => i.angle_tag === "front" },
       three_quarter: { label: "3/4", min: 8, max: 12, hint: "Góc xoay tự nhiên — quan trọng nhất để giữ mặt 3D", match: (i) => i.angle_tag === "three_quarter" },
       profile: { label: "Nghiêng", min: 2, max: 4, hint: "Giữ sống mũi & đường hàm khi xoay ngang", match: (i) => i.angle_tag === "profile" },
-      flagged: { label: "Ngoại lệ", min: 0, max: 0, hint: "Ảnh trùng, mờ hoặc nhỏ — nên bỏ chọn, cắt lại hoặc xóa", match: (i) => (i.flags || []).length > 0 },
+      unselected: { label: "Chưa chọn", min: 0, max: 0, hint: "Ảnh đang bỏ chọn không đưa vào train — xem lại để giữ hoặc xóa", match: (i) => !i.is_selected },
+      flagged: { label: "Ngoại lệ", min: 0, max: 0, hint: "Ảnh có lỗi (kính râm, mờ, trùng, dính người khác...) — nên xem và xóa", match: (i) => (i.flags || []).length > 0 },
     };
 
     function onPackChange() {}
@@ -5257,6 +5267,28 @@
         }
         await selectDataset(dsId);
         showToast(`Đã xóa ${targets.length} ảnh trùng.`);
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    }
+
+    async function deleteCurrentTabImages() {
+      const dsId = state.currentDatasetId;
+      if (!dsId) return;
+      if (state.dsFilter !== "flagged" && state.dsFilter !== "unselected") return;
+      const meta = DS_FILTER_META[state.dsFilter];
+      const targets = state.datasetImages.filter((im) => meta.match(im));
+      if (!targets.length) return;
+      if (!confirm(`Xóa vĩnh viễn ${targets.length} ảnh ở tab "${meta.label}" khỏi bộ ảnh?`)) return;
+      try {
+        for (let i = 0; i < targets.length; i += 6) {
+          const chunk = targets.slice(i, i + 6);
+          await Promise.all(chunk.map((im) =>
+            api(`/api/datasets/${encodeURIComponent(dsId)}/images/${im.id}`, { method: "DELETE" })
+          ));
+        }
+        await selectDataset(dsId);
+        showToast(`Đã xóa ${targets.length} ảnh ở tab "${meta.label}".`);
       } catch (e) {
         showToast(e.message, true);
       }
@@ -5493,10 +5525,15 @@
     function renderDatasetGrid() {
       const all = state.datasetImages;
       const selCount = all.filter((im) => im.is_selected).length;
+      const unselectedCount = all.filter((im) => !im.is_selected).length;
       const flagCount = all.filter((im) => (im.flags || []).length > 0).length;
       $("ds-sel-count").textContent = all.length ? `· ${selCount}/${all.length}` : "";
 
-      if (!DS_FILTER_META[state.dsFilter] || (state.dsFilter === "flagged" && flagCount === 0)) {
+      if (
+        !DS_FILTER_META[state.dsFilter] ||
+        (state.dsFilter === "flagged" && flagCount === 0) ||
+        (state.dsFilter === "unselected" && unselectedCount === 0)
+      ) {
         state.dsFilter = "all";
       }
 
@@ -5506,11 +5543,15 @@
         if (!meta) return;
         const grp = all.filter((i) => meta.match(i));
         const grpSel = grp.filter((i) => i.is_selected).length;
-        if (key === "flagged") {
+        if (key === "flagged" || key === "unselected") {
           b.style.display = grp.length > 0 ? "inline-flex" : "none";
         }
         b.classList.toggle("active", key === state.dsFilter);
-        b.textContent = grp.length ? `${meta.label} · ${grpSel}/${grp.length}` : meta.label;
+        if (key === "unselected" || (key === "flagged" && grpSel === 0)) {
+          b.textContent = grp.length ? `${meta.label} · ${grp.length}` : meta.label;
+        } else {
+          b.textContent = grp.length ? `${meta.label} · ${grpSel}/${grp.length}` : meta.label;
+        }
       });
 
       const activeMeta = DS_FILTER_META[state.dsFilter] || DS_FILTER_META.all;
@@ -5523,7 +5564,9 @@
           bar.style.display = "none";
         } else {
           let badgeHtml = "";
-          if (state.dsFilter === "flagged") {
+          if (state.dsFilter === "unselected") {
+            badgeHtml = `<span class="ds-target-badge">${list.length} ảnh không train</span>`;
+          } else if (state.dsFilter === "flagged") {
             badgeHtml = `<span class="ds-target-badge warn">${activeSel ? `${activeSel} đang chọn` : "Đã bỏ chọn hết"}</span>`;
           } else {
             const { min, max } = activeMeta;
@@ -5542,15 +5585,25 @@
           const dupCount = state.dsFilter === "flagged"
             ? list.filter((i) => (i.flags || []).includes("dup")).length
             : 0;
-          const dupBtnHtml = dupCount > 0
+          const dupBtnHtml = dupCount > 0 && dupCount < list.length
             ? `<button class="btn-danger-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;" onclick="deleteDuplicateDatasetImages()">Xóa ${dupCount} ảnh trùng</button>`
             : "";
-          const { planCount: cropPlanCount } = getCropCandidatesForTab(state.dsFilter);
+          const deleteTabBtnHtml = state.dsFilter === "unselected"
+            ? `<button class="btn-danger-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;" onclick="deleteCurrentTabImages()">Xóa ${list.length} ảnh chưa chọn</button>`
+            : state.dsFilter === "flagged"
+              ? `<button class="btn-danger-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;" onclick="deleteCurrentTabImages()">Xóa ${list.length} ảnh ngoại lệ</button>`
+              : "";
+          const { planCount: cropPlanCount } = state.dsFilter === "unselected"
+            ? { planCount: 0 }
+            : getCropCandidatesForTab(state.dsFilter);
           const cropTabBtnHtml = cropPlanCount > 0
             ? `<button class="btn-sm" type="button" style="padding:3px 9px;font-size:11.5px;" title="Tự crop ảnh độ phân giải cao trong nhóm này thành ảnh cận mặt mới (giữ nguyên ảnh gốc)" onclick="autoCropCurrentTab()">✂ Crop cận mặt (+${cropPlanCount})</button>`
             : "";
           const anyUnselected = list.some((i) => !i.is_selected);
           const anySelected = list.some((i) => i.is_selected);
+          const deselectBtnHtml = state.dsFilter === "unselected"
+            ? ""
+            : `<button class="btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;"${anySelected ? "" : " disabled"} onclick="bulkSetTabSelected(false)">Bỏ chọn tab</button>`;
           bar.style.display = "flex";
           bar.innerHTML = `
             <div class="ds-filter-info">
@@ -5560,9 +5613,10 @@
             </div>
             <div class="ds-filter-acts">
               ${dupBtnHtml}
+              ${deleteTabBtnHtml}
               ${cropTabBtnHtml}
               <button class="btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;"${anyUnselected ? "" : " disabled"} onclick="bulkSetTabSelected(true)">Chọn hết tab</button>
-              <button class="btn-ghost btn-sm" type="button" style="padding:3px 8px;font-size:11.5px;"${anySelected ? "" : " disabled"} onclick="bulkSetTabSelected(false)">Bỏ chọn tab</button>
+              ${deselectBtnHtml}
             </div>
           `;
         }
